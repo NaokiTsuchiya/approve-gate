@@ -1,0 +1,90 @@
+import type { Annotation, ChangedFile, Outcome } from "./verdict.ts";
+
+const API = "https://api.github.com";
+const MAX_FILES = 3000;
+const ANNOTATIONS_PER_REQUEST = 50;
+const SUMMARY_LIMIT = 65_000;
+
+export interface PullRequest {
+  number: number;
+  title: string;
+  body: string | null;
+  draft: boolean;
+  state: string;
+  user: { login: string };
+  head: { sha: string };
+  base: { ref: string; sha: string };
+}
+
+export class GitHub {
+  private readonly token: string;
+  private readonly owner: string;
+  private readonly repo: string;
+
+  constructor(token: string, owner: string, repo: string) {
+    this.token = token;
+    this.owner = owner;
+    this.repo = repo;
+  }
+
+  private async request(method: string, path: string, body?: unknown, accept = "application/vnd.github+json"): Promise<Response> {
+    const response = await fetch(`${API}/repos/${this.owner}/${this.repo}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${this.token}`,
+        accept,
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "approve-gate",
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (!response.ok && response.status !== 404) {
+      throw new Error(`GitHub ${method} ${path}: ${response.status} ${await response.text()}`);
+    }
+    return response;
+  }
+
+  async pull(number: number): Promise<PullRequest> {
+    const response = await this.request("GET", `/pulls/${number}`);
+    if (response.status === 404) throw new Error(`PR #${number} not found`);
+    return (await response.json()) as PullRequest;
+  }
+
+  async files(number: number): Promise<ChangedFile[]> {
+    const files: ChangedFile[] = [];
+    for (let page = 1; files.length < MAX_FILES; page++) {
+      const response = await this.request("GET", `/pulls/${number}/files?per_page=100&page=${page}`);
+      const batch = (await response.json()) as ChangedFile[];
+      files.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return files;
+  }
+
+  async fileAt(path: string, ref: string): Promise<string | null> {
+    const response = await this.request("GET", `/contents/${path}?ref=${encodeURIComponent(ref)}`, undefined, "application/vnd.github.raw+json");
+    return response.status === 404 ? null : await response.text();
+  }
+
+  async startCheck(name: string, headSha: string): Promise<number> {
+    const response = await this.request("POST", "/check-runs", { name, head_sha: headSha, status: "in_progress" });
+    return ((await response.json()) as { id: number }).id;
+  }
+
+  async finishCheck(id: number, outcome: Outcome): Promise<void> {
+    const chunks: Annotation[][] = [];
+    for (let i = 0; i < outcome.annotations.length; i += ANNOTATIONS_PER_REQUEST) {
+      chunks.push(outcome.annotations.slice(i, i + ANNOTATIONS_PER_REQUEST));
+    }
+    if (chunks.length === 0) chunks.push([]);
+    const output = { title: outcome.title, summary: outcome.summary.slice(0, SUMMARY_LIMIT) };
+    for (const [index, annotations] of chunks.entries()) {
+      const last = index === chunks.length - 1;
+      await this.request("PATCH", `/check-runs/${id}`, {
+        output: { ...output, annotations },
+        ...(last ? { status: "completed", conclusion: outcome.conclusion } : {}),
+      });
+    }
+  }
+}

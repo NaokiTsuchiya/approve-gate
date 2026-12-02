@@ -1,0 +1,46 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { changedLines, decide, touchesGateConfig, type Finding } from "./verdict.ts";
+import type { Rule } from "./rules.ts";
+
+const rules: Rule[] = [
+  { id: "block", title: "Block", severity: "blocking", locked: false, body: "", source: "standard" },
+  { id: "ask", title: "Ask", severity: "human", locked: false, body: "", source: "standard" },
+  { id: "note", title: "Note", severity: "warning", locked: false, body: "", source: "standard" },
+];
+const finding = (rule_id: string): Finding => ({ rule_id, path: "a.tf", line: 3, message: "m" });
+const base = { rules, modelSummary: "ok", modelHumanReason: null, forcedHumanReasons: [], ruleWarnings: [] };
+
+test("no findings approves", () => {
+  assert.equal(decide({ ...base, findings: [] }).conclusion, "success");
+});
+
+test("warning findings still approve but are annotated", () => {
+  const outcome = decide({ ...base, findings: [finding("note")] });
+  assert.equal(outcome.verdict, "approve");
+  assert.equal(outcome.annotations[0].annotation_level, "notice");
+});
+
+test("blocking wins over human", () => {
+  assert.equal(decide({ ...base, findings: [finding("ask"), finding("block")] }).conclusion, "failure");
+});
+
+test("human-severity findings, model doubts and forced reasons need a human", () => {
+  assert.equal(decide({ ...base, findings: [finding("ask")] }).verdict, "needs_human");
+  assert.equal(decide({ ...base, findings: [], modelHumanReason: "unclear" }).verdict, "needs_human");
+  assert.equal(decide({ ...base, findings: [], forcedHumanReasons: ["config"] }).conclusion, "action_required");
+});
+
+test("unknown rule ids are treated as warnings", () => {
+  assert.equal(decide({ ...base, findings: [finding("made-up")] }).verdict, "approve");
+});
+
+test("touchesGateConfig catches edits, additions and renames", () => {
+  const files = [
+    { filename: "src/a.ts", additions: 1, deletions: 0 },
+    { filename: ".github/approve-gate.yml", additions: 1, deletions: 0 },
+    { filename: "x.md", previous_filename: ".github/approve-gate.yml", additions: 0, deletions: 0 },
+  ];
+  assert.deepEqual(touchesGateConfig(files), [".github/approve-gate.yml", ".github/approve-gate.yml"]);
+  assert.equal(changedLines(files), 2);
+});

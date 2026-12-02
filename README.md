@@ -1,2 +1,63 @@
 # approve-gate
-Claude で PR をレビューする approve gate（GitHub App）
+
+Claude で pull request の差分をレビューし、GitHub App 名義の check run（`approve-gate`）で判定を返す。構成と判断の理由は `NaokiTsuchiya/infra` の ADR-0041。
+
+## 判定
+
+| 判定 | check run の結論 | 条件 |
+|---|---|---|
+| 承認 | `success` | 指摘なし、または `warning` の指摘だけ |
+| 修正が必要 | `failure` | `blocking` のルールに反している |
+| 人の確認が必要 | `action_required` | `human` のルールに反している、モデルが判断できない、gate の設定を変えている、差分が上限を超えている、今月の利用額が上限に達している |
+| — | `neutral` | draft（Ready for review でレビューする） |
+
+ルールの重さはモデルではなくルールの定義で決まる。モデルが返すのは「どのルールに反しているか」だけ。
+
+## ルール
+
+標準ルールは `rules/<セット名>/*.md`（front matter に `id` / `title` / `severity` / `locked`）。
+
+各リポジトリは `.github/approve-gate.yml` で上書きする。gate はこのファイルを **PR の base** から読むので、PR が自分に効くルールを変えることはできない。このファイルを変える PR は必ず人の確認になる。
+
+```yaml
+extends: standard
+max_diff_lines: 1500
+disable:
+  - tests-for-logic
+override:
+  description-matches-diff:
+    severity: warning
+rules:
+  - id: adr-for-design-change
+    title: 設計の変更には ADR がある
+    severity: human
+    description: |
+      CI の構成、認証の方式、root の分け方を変える PR には、docs/adr/ の追加か更新がある。
+```
+
+`locked: true` の標準ルールは `disable` も `override` もできない（無視して check run に警告を出す）。標準ルールと同じ `id` のルールは足せない。
+
+## 実行環境
+
+EventBridge の Webhook Events → subscriber → SQS → この Lambda（`dist/handler.mjs`、`handler`）。
+
+| 環境変数 | 内容 |
+|---|---|
+| `GITHUB_APP_ID` | App の ID |
+| `GITHUB_APP_PRIVATE_KEY_PARAMETER` | App の秘密鍵を持つ SSM パラメーター名 |
+| `ANTHROPIC_API_KEY_PARAMETER` | Anthropic の API キーを持つ SSM パラメーター名 |
+| `BUDGET_TABLE` | 月ごとの利用額を数える DynamoDB テーブル（パーティションキー `month`、文字列） |
+| `MONTHLY_LIMIT_USD` | 月の上限額（既定 50） |
+| `REVIEW_EFFORT` | `low` / `medium` / `high`（既定 `medium`） |
+| `RULES_DIR` | 標準ルールの置き場（既定は作業ディレクトリの `rules`） |
+
+App の権限: Checks (write)、Pull requests (read)、Contents (read)。購読するイベント: Pull request、Check run。
+
+## 開発
+
+```sh
+npm ci
+npm test
+npm run typecheck
+npm run build
+```

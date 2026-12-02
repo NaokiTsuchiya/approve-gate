@@ -1,0 +1,116 @@
+import { parse as parseYaml } from "yaml";
+
+export type Severity = "blocking" | "human" | "warning";
+
+export interface Rule {
+  id: string;
+  title: string;
+  severity: Severity;
+  locked: boolean;
+  body: string;
+  source: "standard" | "repository";
+}
+
+export interface RepoConfig {
+  extends: string;
+  rules: Rule[];
+  override: Record<string, { severity?: Severity }>;
+  disable: string[];
+  maxDiffLines?: number;
+}
+
+export interface RuleSet {
+  rules: Rule[];
+  warnings: string[];
+}
+
+const SEVERITIES: readonly Severity[] = ["blocking", "human", "warning"];
+
+function isSeverity(value: unknown): value is Severity {
+  return typeof value === "string" && (SEVERITIES as readonly string[]).includes(value);
+}
+
+export function parseRuleFile(text: string): Omit<Rule, "source"> {
+  const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text);
+  if (!match) throw new Error("rule file has no front matter");
+  const meta = parseYaml(match[1]) as Record<string, unknown>;
+  if (typeof meta.id !== "string" || meta.id === "") throw new Error("rule has no id");
+  if (!isSeverity(meta.severity)) throw new Error(`rule ${meta.id} has an invalid severity`);
+  return {
+    id: meta.id,
+    title: typeof meta.title === "string" ? meta.title : meta.id,
+    severity: meta.severity,
+    locked: meta.locked === true,
+    body: match[2].trim(),
+  };
+}
+
+export function parseRepoConfig(text: string | null): { config: RepoConfig; warnings: string[] } {
+  const config: RepoConfig = { extends: "standard", rules: [], override: {}, disable: [] };
+  const warnings: string[] = [];
+  if (text === null) return { config, warnings };
+
+  const raw = (parseYaml(text) ?? {}) as Record<string, unknown>;
+  if (typeof raw.extends === "string") config.extends = raw.extends;
+
+  if (Array.isArray(raw.rules)) {
+    for (const entry of raw.rules as Record<string, unknown>[]) {
+      if (typeof entry?.id !== "string" || typeof entry.description !== "string" || !isSeverity(entry.severity)) {
+        warnings.push(`rules の項目を読めない: ${JSON.stringify(entry)}`);
+        continue;
+      }
+      config.rules.push({
+        id: entry.id,
+        title: typeof entry.title === "string" ? entry.title : entry.id,
+        severity: entry.severity,
+        locked: false,
+        body: entry.description.trim(),
+        source: "repository",
+      });
+    }
+  }
+
+  if (raw.override && typeof raw.override === "object") {
+    for (const [id, value] of Object.entries(raw.override as Record<string, Record<string, unknown>>)) {
+      if (!isSeverity(value?.severity)) {
+        warnings.push(`override.${id} の severity が不正`);
+        continue;
+      }
+      config.override[id] = { severity: value.severity };
+    }
+  }
+
+  if (Array.isArray(raw.disable)) {
+    config.disable = raw.disable.filter((id): id is string => typeof id === "string");
+  }
+
+  if (typeof raw.max_diff_lines === "number") config.maxDiffLines = raw.max_diff_lines;
+
+  return { config, warnings };
+}
+
+export function mergeRules(standard: Rule[], config: RepoConfig): RuleSet {
+  const warnings: string[] = [];
+  const byId = new Map(standard.map((rule) => [rule.id, { ...rule }]));
+
+  for (const id of config.disable) {
+    const rule = byId.get(id);
+    if (!rule) warnings.push(`disable: ${id} は標準ルールにない`);
+    else if (rule.locked) warnings.push(`disable: ${id} は locked なので無効化できない`);
+    else byId.delete(id);
+  }
+
+  for (const [id, { severity }] of Object.entries(config.override)) {
+    const rule = byId.get(id);
+    if (!rule) warnings.push(`override: ${id} は有効なルールにない`);
+    else if (rule.locked) warnings.push(`override: ${id} は locked なので変えられない`);
+    else if (severity) rule.severity = severity;
+  }
+
+  for (const rule of config.rules) {
+    if (byId.has(rule.id)) warnings.push(`rules: ${rule.id} は標準ルールと id が重なるので無視した`);
+    else byId.set(rule.id, rule);
+  }
+
+  return { rules: [...byId.values()], warnings };
+}
