@@ -55,9 +55,13 @@ App の権限: Checks (write)、Pull requests (read)、Contents (read)。購読�
 
 ## 開発
 
+Node と pnpm のバージョンは `.mise.toml` で決める（`mise install`）。
+
 ```sh
-npm ci
-npm test
-npm run typecheck
-npm run build
+pnpm install
+pnpm test
+pnpm run typecheck
+pnpm run build
 ```
+
+`pnpm-workspace.yaml` の `minimumReleaseAge` により、公開から 7 日たっていない版は入らない。
