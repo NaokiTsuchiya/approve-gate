@@ -85,6 +85,6 @@ Claude や GitHub の呼び出しが失敗したら、check run を「人の確�
 | 層 | 何を本物にするか | 何を偽物にするか |
 |---|---|---|
 | 単体（`pnpm test`） | gate の判定、GitHub クライアント、Claude の応答の読み方 | GitHub と Claude API（MSW で差し込む `fakes/`） |
-| e2e（`pnpm run e2e`） | SQS → Lambda の起動、バンドル、SSM、環境変数 | AWS は LocalStack、GitHub と Claude API は偽物のサーバー |
+| e2e（`pnpm run e2e`） | SQS → Lambda の起動、バンドル、SSM、環境変数 | AWS は LocalStack、GitHub は WireMock、Claude API は偽物のサーバー |
 
 本物の AWS・GitHub・Claude API での確認は、インフラを作ったときに行う。

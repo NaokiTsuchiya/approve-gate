@@ -75,7 +75,7 @@ pnpm run build
 ### テスト
 
 - `pnpm test`: 単体テスト。GitHub と Claude API は `fakes/` の偽物（状態を持ち、型は `@octokit/openapi-types` と SDK の型から取る）を MSW で差し込む。ネットワークには出ない
-- `pnpm run e2e`: docker compose で LocalStack（SQS・SSM・Lambda）と偽物のサーバーを立て、SQS に webhook を入れて、偽の GitHub に check run とコメントが付くまでを確かめる
+- `pnpm run e2e`: docker compose で LocalStack（SQS・SSM・Lambda）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる
 
 ```sh
 pnpm run build
@@ -91,4 +91,4 @@ e2e の注意:
 - 4.14.0 は `nodejs26.x` を受け付けないので、関数は `nodejs24.x` で作り、`LAMBDA_RUNTIME_IMAGE_MAPPING` で Node 26 の公式イメージに差し替えている
 - Lambda のコードは LocalStack の hot reload（`dist/` をそのままマウント）で渡す
 
-偽物のサーバー（`fakes/server.ts`、`fakes/Dockerfile`）は単体でも使える。`/github/*` と `/anthropic/*` が API、`/_control/*` が準備と確認の口（`POST /reset`、`POST /github/pulls`、`POST /github/files`、`POST /anthropic/scenarios`、`GET /github/check-runs`、`GET /github/comments`、`GET /github/requests`、`GET /anthropic/requests`）。
+GitHub の共通の応答は `e2e/wiremock/mappings/` に置き、PR ごとの応答はテストが WireMock の管理 API で足す。偽の Claude API（`fakes/server.ts`、`fakes/Dockerfile`）は `/v1/messages` を受け、`/_control/*`（`POST /reset`、`POST /scenarios`、`GET /requests`）で応答の筋書きを入れる。

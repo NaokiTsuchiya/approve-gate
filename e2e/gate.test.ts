@@ -14,17 +14,17 @@ import {
 import { CreateQueueCommand, GetQueueAttributesCommand, SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { PutParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 import type { Scenario } from "../fakes/anthropic.ts";
-import type { FakeCheckRun, FakeComment, FakeFile, FakePullRequest } from "../fakes/github.ts";
-import type { PullRequestSetup } from "../fakes/server.ts";
+import type { FakeFile, FakePullRequest } from "../fakes/github.ts";
 
 const AWS_ENDPOINT = process.env.E2E_AWS_ENDPOINT ?? "http://localhost:4566";
-const FAKES = process.env.E2E_FAKES_URL ?? "http://localhost:8080";
-const FAKES_FROM_LAMBDA = "http://fakes:8080";
+const WIREMOCK = process.env.E2E_GITHUB_URL ?? "http://localhost:8081";
+const ANTHROPIC = process.env.E2E_ANTHROPIC_URL ?? "http://localhost:8080";
 const FUNCTION = "approve-gate";
 const APP_ID = 42;
 const OWNER = "naoki";
 const REPO = "sandbox";
 const INSTALLATION_ID = 7;
+const REPO_PATH = `/repos/${OWNER}/${REPO}`;
 
 const aws = {
   endpoint: AWS_ENDPOINT,
@@ -36,14 +36,25 @@ const sqs = new SQSClient(aws);
 const ssm = new SSMClient(aws);
 let queueUrl = "";
 
-async function fakes(path: string, body?: unknown): Promise<Response> {
-  const response = await fetch(`${FAKES}/_control${path}`, {
+async function call(base: string, path: string, body?: unknown): Promise<Response> {
+  const response = await fetch(`${base}${path}`, {
     method: body === undefined ? "GET" : "POST",
     headers: { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  assert.ok(response.ok, `${path}: ${response.status}`);
+  assert.ok(response.ok, `${base}${path}: ${response.status}`);
   return response;
+}
+
+interface LoggedRequest {
+  method: string;
+  url: string;
+  body: string;
+}
+
+async function githubRequests(method: string, urlPath: string): Promise<LoggedRequest[]> {
+  const response = await call(WIREMOCK, "/__admin/requests/find", { method, urlPath });
+  return ((await response.json()) as { requests: LoggedRequest[] }).requests;
 }
 
 async function deploy(): Promise<void> {
@@ -80,8 +91,8 @@ async function deploy(): Promise<void> {
           GITHUB_APP_ID: String(APP_ID),
           GITHUB_APP_PRIVATE_KEY_PARAMETER: "/approve-gate/github-app-private-key",
           ANTHROPIC_API_KEY_PARAMETER: "/approve-gate/anthropic-api-key",
-          GITHUB_API_URL: `${FAKES_FROM_LAMBDA}/github`,
-          ANTHROPIC_BASE_URL: `${FAKES_FROM_LAMBDA}/anthropic`,
+          GITHUB_API_URL: "http://github:8080",
+          ANTHROPIC_BASE_URL: "http://anthropic:8080",
         },
       },
     }),
@@ -121,11 +132,29 @@ const readme: FakeFile = {
   patch: "@@ -1 +1 @@\n-# approve-gtae\n+# approve-gate",
 };
 
-async function openPullRequest(number: number, ...scenarios: Scenario[]): Promise<string> {
+async function stubPullRequest(number: number, headSha: string): Promise<void> {
+  const stubs = [
+    { request: { method: "GET", urlPath: `${REPO_PATH}/pulls/${number}` }, response: pullRequest(number, headSha) },
+    { request: { method: "GET", urlPath: `${REPO_PATH}/pulls/${number}/files` }, response: [readme] },
+    {
+      request: {
+        method: "POST",
+        urlPath: `${REPO_PATH}/check-runs`,
+        bodyPatterns: [{ matchesJsonPath: `$[?(@.head_sha == '${headSha}')]` }],
+      },
+      response: { id: number, head_sha: headSha },
+      status: 201,
+    },
+  ];
+  for (const { request, response, status } of stubs) {
+    await call(WIREMOCK, "/__admin/mappings", { request, response: { status: status ?? 200, jsonBody: response } });
+  }
+}
+
+async function openPullRequest(number: number, ...scenarios: Scenario[]): Promise<void> {
   const headSha = `head-${number}-${Date.now()}`;
-  const setup: PullRequestSetup = { owner: OWNER, repo: REPO, pr: pullRequest(number, headSha), files: [readme] };
-  await fakes("/github/pulls", setup);
-  if (scenarios.length) await fakes("/anthropic/scenarios", scenarios);
+  await stubPullRequest(number, headSha);
+  if (scenarios.length) await call(ANTHROPIC, "/_control/scenarios", scenarios);
   await sqs.send(
     new SendMessageCommand({
       QueueUrl: queueUrl,
@@ -140,57 +169,65 @@ async function openPullRequest(number: number, ...scenarios: Scenario[]): Promis
       }),
     }),
   );
-  return headSha;
 }
 
-async function completedCheck(headSha: string): Promise<FakeCheckRun> {
+interface CheckRunUpdate {
+  status?: string;
+  conclusion?: string;
+  output?: { title: string; summary: string; annotations?: unknown[] };
+}
+
+async function completedCheck(number: number): Promise<CheckRunUpdate> {
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
-    const runs = (await (await fakes("/github/check-runs")).json()) as FakeCheckRun[];
-    const run = runs.find((r) => r.head_sha === headSha && r.status === "completed");
-    if (run) return run;
+    const updates = (await githubRequests("PATCH", `${REPO_PATH}/check-runs/${number}`)).map(
+      (r) => JSON.parse(r.body) as CheckRunUpdate,
+    );
+    const completed = updates.find((u) => u.status === "completed");
+    if (completed) return completed;
     await new Promise((r) => setTimeout(r, 1000));
   }
-  throw new Error(`check run for ${headSha} did not complete`);
+  throw new Error(`check run for #${number} did not complete`);
 }
 
-async function comments(number: number): Promise<FakeComment[]> {
-  return (await (await fakes(`/github/comments?owner=${OWNER}&repo=${REPO}&number=${number}`)).json()) as FakeComment[];
+async function comments(number: number): Promise<string[]> {
+  return (await githubRequests("POST", `${REPO_PATH}/issues/${number}/comments`)).map(
+    (r) => (JSON.parse(r.body) as { body: string }).body,
+  );
 }
 
 before(async () => {
-  await fakes("/reset", {});
+  await call(WIREMOCK, "/__admin/reset", {});
+  await call(ANTHROPIC, "/_control/reset", {});
   await deploy();
 });
 
 test("a clean review passes the check without a comment", async () => {
-  const run = await completedCheck(await openPullRequest(1));
-  assert.equal(run.conclusion, "success");
-  assert.equal(run.app.id, APP_ID);
+  await openPullRequest(1);
+  assert.equal((await completedCheck(1)).conclusion, "success");
+  const [created] = await githubRequests("POST", `${REPO_PATH}/check-runs`);
+  assert.equal((JSON.parse(created.body) as { name: string }).name, "approve-gate");
   assert.deepEqual(await comments(1), []);
 });
 
 test("a blocking finding fails the check and comments on the pull request", async () => {
-  const run = await completedCheck(
-    await openPullRequest(2, {
-      kind: "review",
-      review: {
-        summary: "鍵が含まれている",
-        findings: [{ rule_id: "no-secrets", path: "README.md", line: 1, message: "API キーが書かれている" }],
-        needs_human_reason: null,
-      },
-    }),
-  );
-  assert.equal(run.conclusion, "failure");
-  assert.equal(run.annotations.length, 1);
+  await openPullRequest(2, {
+    kind: "review",
+    review: {
+      summary: "鍵が含まれている",
+      findings: [{ rule_id: "no-secrets", path: "README.md", line: 1, message: "API キーが書かれている" }],
+      needs_human_reason: null,
+    },
+  });
+  const check = await completedCheck(2);
+  assert.equal(check.conclusion, "failure");
+  assert.equal(check.output?.annotations?.length, 1);
   const [comment] = await comments(2);
-  assert.match(comment.body, /<!-- approve-gate -->/);
-  assert.match(comment.body, /API キーが書かれている/);
+  assert.match(comment, /<!-- approve-gate -->/);
+  assert.match(comment, /API キーが書かれている/);
 });
 
 test("an API error leaves the decision to a human", async () => {
-  const run = await completedCheck(
-    await openPullRequest(3, { kind: "error", status: 529, type: "overloaded_error", message: "Overloaded" }),
-  );
-  assert.equal(run.conclusion, "action_required");
+  await openPullRequest(3, { kind: "error", status: 529, type: "overloaded_error", message: "Overloaded" });
+  assert.equal((await completedCheck(3)).conclusion, "action_required");
 });

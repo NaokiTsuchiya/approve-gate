@@ -1,0 +1,37 @@
+{
+  "mappings": [
+    {
+      "name": "installation token",
+      "request": { "method": "POST", "urlPathPattern": "/app/installations/[0-9]+/access_tokens" },
+      "response": {
+        "status": 201,
+        "jsonBody": { "token": "ghs_wiremock", "expires_at": "2099-01-01T00:00:00Z" }
+      }
+    },
+    {
+      "name": "repository config is missing",
+      "request": { "method": "GET", "urlPathPattern": "/repos/[^/]+/[^/]+/contents/.+" },
+      "response": { "status": 404, "jsonBody": { "message": "Not Found" } }
+    },
+    {
+      "name": "no check run on the commit yet",
+      "request": { "method": "GET", "urlPathPattern": "/repos/[^/]+/[^/]+/commits/[^/]+/check-runs" },
+      "response": { "status": 200, "jsonBody": { "total_count": 0, "check_runs": [] } }
+    },
+    {
+      "name": "update a check run",
+      "request": { "method": "PATCH", "urlPathPattern": "/repos/[^/]+/[^/]+/check-runs/[0-9]+" },
+      "response": { "status": 200, "jsonBody": {} }
+    },
+    {
+      "name": "no comments on the pull request",
+      "request": { "method": "GET", "urlPathPattern": "/repos/[^/]+/[^/]+/issues/[0-9]+/comments" },
+      "response": { "status": 200, "jsonBody": [] }
+    },
+    {
+      "name": "create a comment",
+      "request": { "method": "POST", "urlPathPattern": "/repos/[^/]+/[^/]+/issues/[0-9]+/comments" },
+      "response": { "status": 201, "jsonBody": { "id": 1 } }
+    }
+  ]
+}
