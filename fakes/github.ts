@@ -1,0 +1,267 @@
+import type { components } from "@octokit/openapi-types";
+
+type Schemas = components["schemas"];
+type PullRequestSchema = Schemas["pull-request"];
+
+export interface FakePullRequest {
+  number: PullRequestSchema["number"];
+  title: PullRequestSchema["title"];
+  body: PullRequestSchema["body"];
+  draft: NonNullable<PullRequestSchema["draft"]>;
+  state: PullRequestSchema["state"];
+  user: Pick<Schemas["simple-user"], "login">;
+  head: Pick<PullRequestSchema["head"], "sha" | "ref">;
+  base: Pick<PullRequestSchema["base"], "sha" | "ref">;
+}
+
+export type FakeFile = Pick<
+  Schemas["diff-entry"],
+  "filename" | "previous_filename" | "status" | "additions" | "deletions" | "changes" | "patch"
+>;
+
+type CheckRunSchema = Schemas["check-run"];
+
+export interface FakeCheckRun {
+  id: CheckRunSchema["id"];
+  name: CheckRunSchema["name"];
+  head_sha: CheckRunSchema["head_sha"];
+  status: CheckRunSchema["status"];
+  conclusion: CheckRunSchema["conclusion"];
+  app: { id: number };
+  output: { title: string | null; summary: string | null };
+  annotations: { path: string; start_line: number; annotation_level: string; message: string }[];
+  updates: number;
+}
+
+export interface FakeComment {
+  id: number;
+  body: string;
+  performed_via_github_app: { id: number } | null;
+}
+
+interface FakeRepo {
+  pulls: Map<number, FakePullRequest>;
+  files: Map<number, FakeFile[]>;
+  contents: Map<string, string>;
+  comments: Map<number, FakeComment[]>;
+}
+
+interface RouteContext {
+  owner: string;
+  name: string;
+  repo: FakeRepo;
+  url: URL;
+  body: unknown;
+}
+
+interface Route {
+  method: string;
+  pattern: RegExp;
+  handle: (match: RegExpExecArray, ctx: RouteContext) => Response;
+}
+
+const json = (value: unknown, status = 200) =>
+  new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+const notFound = () => json({ message: "Not Found" }, 404);
+
+export class FakeGitHub {
+  readonly appId: number;
+  readonly checkRuns: FakeCheckRun[] = [];
+  readonly issuedTokens: { installationId: number; token: string }[] = [];
+  readonly requests: { method: string; path: string; authorization: string | null }[] = [];
+  private readonly repos = new Map<string, FakeRepo>();
+  private nextId = 1000;
+  private failures: { match: RegExp; status: number }[] = [];
+
+  constructor(appId = 42) {
+    this.appId = appId;
+  }
+
+  private repo(owner: string, name: string): FakeRepo {
+    const key = `${owner}/${name}`;
+    let repo = this.repos.get(key);
+    if (!repo) {
+      repo = { pulls: new Map(), files: new Map(), contents: new Map(), comments: new Map() };
+      this.repos.set(key, repo);
+    }
+    return repo;
+  }
+
+  addPullRequest(owner: string, name: string, pr: FakePullRequest, files: FakeFile[]): void {
+    const repo = this.repo(owner, name);
+    repo.pulls.set(pr.number, pr);
+    repo.files.set(pr.number, files);
+  }
+
+  setFile(owner: string, name: string, ref: string, path: string, content: string): void {
+    this.repo(owner, name).contents.set(`${ref}:${path}`, content);
+  }
+
+  addComment(owner: string, name: string, number: number, comment: Omit<FakeComment, "id">): FakeComment {
+    const created = { id: this.nextId++, ...comment };
+    const list = this.repo(owner, name).comments.get(number) ?? [];
+    list.push(created);
+    this.repo(owner, name).comments.set(number, list);
+    return created;
+  }
+
+  comments(owner: string, name: string, number: number): FakeComment[] {
+    return this.repo(owner, name).comments.get(number) ?? [];
+  }
+
+  failNext(match: RegExp, status: number): void {
+    this.failures.push({ match, status });
+  }
+
+  async handle(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const route_ = `${request.method} ${path}`;
+    this.requests.push({
+      method: request.method,
+      path: `${path}${url.search}`,
+      authorization: request.headers.get("authorization"),
+    });
+    const failure = this.failures.findIndex((f) => f.match.test(route_));
+    if (failure >= 0) {
+      const [{ status }] = this.failures.splice(failure, 1);
+      return json({ message: "injected failure" }, status);
+    }
+    const body = request.method === "GET" ? undefined : await request.json().catch(() => undefined);
+
+    const token = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path);
+    if (token && request.method === "POST") {
+      const issued = { installationId: Number(token[1]), token: `ghs_fake_${this.nextId++}` };
+      this.issuedTokens.push(issued);
+      return json({ token: issued.token, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, 201);
+    }
+
+    const scoped = /^\/repos\/([^/]+)\/([^/]+)(\/.*)$/.exec(path);
+    if (!scoped) return notFound();
+    const [, owner, name, rest] = scoped;
+    const ctx: RouteContext = { owner, name, repo: this.repo(owner, name), url, body };
+    for (const route of this.routes) {
+      if (route.method !== request.method) continue;
+      const match = route.pattern.exec(rest);
+      if (match) return route.handle(match, ctx);
+    }
+    return notFound();
+  }
+
+  private readonly routes: Route[] = [
+    {
+      method: "GET",
+      pattern: /^\/pulls\/(\d+)$/,
+      handle: (m, { repo }) => {
+        const pr = repo.pulls.get(Number(m[1]));
+        return pr ? json(pr) : notFound();
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/pulls\/(\d+)\/files$/,
+      handle: (m, { repo, url }) => json(this.page(repo.files.get(Number(m[1])) ?? [], url)),
+    },
+    {
+      method: "GET",
+      pattern: /^\/contents\/(.+)$/,
+      handle: (m, { repo, url }) => {
+        const content = repo.contents.get(`${url.searchParams.get("ref")}:${decodeURIComponent(m[1])}`);
+        return content === undefined ? notFound() : new Response(content, { status: 200 });
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/commits\/([^/]+)\/check-runs$/,
+      handle: (m, { url }) => {
+        const appId = url.searchParams.get("app_id");
+        const checkName = url.searchParams.get("check_name");
+        const runs = this.checkRuns.filter(
+          (run) =>
+            run.head_sha === m[1] && (!checkName || run.name === checkName) && (!appId || run.app.id === Number(appId)),
+        );
+        return json({ total_count: runs.length, check_runs: runs });
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/check-runs$/,
+      handle: (_, { body }) => {
+        const input = body as { name: string; head_sha: string; status: FakeCheckRun["status"] };
+        const run: FakeCheckRun = {
+          id: this.nextId++,
+          name: input.name,
+          head_sha: input.head_sha,
+          status: input.status,
+          conclusion: null,
+          app: { id: this.appId },
+          output: { title: null, summary: null },
+          annotations: [],
+          updates: 0,
+        };
+        this.checkRuns.push(run);
+        return json(run, 201);
+      },
+    },
+    {
+      method: "PATCH",
+      pattern: /^\/check-runs\/(\d+)$/,
+      handle: (m, { body }) => {
+        const run = this.checkRuns.find((r) => r.id === Number(m[1]));
+        if (!run) return notFound();
+        const input = body as {
+          status?: FakeCheckRun["status"];
+          conclusion?: FakeCheckRun["conclusion"];
+          output?: { title: string; summary: string; annotations?: FakeCheckRun["annotations"] };
+        };
+        if (input.output?.annotations && input.output.annotations.length > 50)
+          return json({ message: "too many" }, 422);
+        run.updates++;
+        if (input.status) run.status = input.status;
+        if (input.conclusion) run.conclusion = input.conclusion;
+        if (input.output) {
+          run.output = { title: input.output.title, summary: input.output.summary };
+          run.annotations.push(...(input.output.annotations ?? []));
+        }
+        return json(run);
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/issues\/(\d+)\/comments$/,
+      handle: (m, { repo, url }) => json(this.page(repo.comments.get(Number(m[1])) ?? [], url)),
+    },
+    {
+      method: "POST",
+      pattern: /^\/issues\/(\d+)\/comments$/,
+      handle: (m, { owner, name, body }) =>
+        json(
+          this.addComment(owner, name, Number(m[1]), {
+            body: (body as { body: string }).body,
+            performed_via_github_app: { id: this.appId },
+          }),
+          201,
+        ),
+    },
+    {
+      method: "PATCH",
+      pattern: /^\/issues\/comments\/(\d+)$/,
+      handle: (m, { repo, body }) => {
+        for (const list of repo.comments.values()) {
+          const comment = list.find((c) => c.id === Number(m[1]));
+          if (comment) {
+            comment.body = (body as { body: string }).body;
+            return json(comment);
+          }
+        }
+        return notFound();
+      },
+    },
+  ];
+
+  private page<T>(items: T[], url: URL): T[] {
+    const perPage = Number(url.searchParams.get("per_page") ?? 30);
+    const page = Number(url.searchParams.get("page") ?? 1);
+    return items.slice((page - 1) * perPage, page * perPage);
+  }
+}

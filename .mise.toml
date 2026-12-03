@@ -1,0 +1,6 @@
+[settings]
+minimum_release_age = "7d"
+
+[tools]
+node = "26.13.1"
+pnpm = "12.23.0"

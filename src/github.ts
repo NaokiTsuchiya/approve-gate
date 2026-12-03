@@ -1,0 +1,129 @@
+import type { Annotation, ChangedFile, Outcome } from "./verdict.ts";
+
+const MAX_FILES = 3000;
+const ANNOTATIONS_PER_REQUEST = 50;
+const SUMMARY_LIMIT = 65_000;
+
+export interface PullRequest {
+  number: number;
+  title: string;
+  body: string | null;
+  draft: boolean;
+  state: string;
+  user: { login: string };
+  head: { sha: string };
+  base: { ref: string; sha: string };
+}
+
+export class GitHub {
+  private readonly token: string;
+  private readonly owner: string;
+  private readonly repo: string;
+  private readonly baseUrl: string;
+
+  constructor(token: string, owner: string, repo: string, baseUrl = "https://api.github.com") {
+    this.token = token;
+    this.owner = owner;
+    this.repo = repo;
+    this.baseUrl = baseUrl;
+  }
+
+  private async request(
+    method: string,
+    path: string,
+    options: { body?: unknown; accept?: string; allowMissing?: boolean } = {},
+  ): Promise<Response> {
+    const { body, accept = "application/vnd.github+json", allowMissing = false } = options;
+    const response = await fetch(`${this.baseUrl}/repos/${this.owner}/${this.repo}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${this.token}`,
+        accept,
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "approve-gate",
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (!response.ok && !(allowMissing && response.status === 404)) {
+      throw new Error(`GitHub ${method} ${path}: ${response.status} ${await response.text()}`);
+    }
+    return response;
+  }
+
+  async pull(number: number): Promise<PullRequest> {
+    const response = await this.request("GET", `/pulls/${number}`);
+    return (await response.json()) as PullRequest;
+  }
+
+  async files(number: number): Promise<ChangedFile[]> {
+    const files: ChangedFile[] = [];
+    for (let page = 1; files.length < MAX_FILES; page++) {
+      const response = await this.request("GET", `/pulls/${number}/files?per_page=100&page=${page}`);
+      const batch = (await response.json()) as ChangedFile[];
+      files.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return files;
+  }
+
+  async fileAt(path: string, ref: string): Promise<string | null> {
+    const response = await this.request("GET", `/contents/${path}?ref=${encodeURIComponent(ref)}`, {
+      accept: "application/vnd.github.raw+json",
+      allowMissing: true,
+    });
+    return response.status === 404 ? null : await response.text();
+  }
+
+  async hasCheck(name: string, headSha: string, appId: number): Promise<boolean> {
+    const response = await this.request(
+      "GET",
+      `/commits/${headSha}/check-runs?check_name=${encodeURIComponent(name)}&app_id=${appId}&per_page=1`,
+    );
+    return ((await response.json()) as { total_count: number }).total_count > 0;
+  }
+
+  async startCheck(name: string, headSha: string): Promise<number> {
+    const response = await this.request("POST", "/check-runs", {
+      body: { name, head_sha: headSha, status: "in_progress" },
+    });
+    return ((await response.json()) as { id: number }).id;
+  }
+
+  async finishCheck(id: number, outcome: Outcome): Promise<void> {
+    const chunks: Annotation[][] = [];
+    for (let i = 0; i < outcome.annotations.length; i += ANNOTATIONS_PER_REQUEST) {
+      chunks.push(outcome.annotations.slice(i, i + ANNOTATIONS_PER_REQUEST));
+    }
+    if (chunks.length === 0) chunks.push([]);
+    const output = { title: outcome.title, summary: outcome.summary.slice(0, SUMMARY_LIMIT) };
+    for (const [index, annotations] of chunks.entries()) {
+      const last = index === chunks.length - 1;
+      await this.request("PATCH", `/check-runs/${id}`, {
+        body: {
+          output: { ...output, annotations },
+          ...(last ? { status: "completed", conclusion: outcome.conclusion } : {}),
+        },
+      });
+    }
+  }
+
+  async findComment(number: number, marker: string, appId: number): Promise<number | null> {
+    for (let page = 1; ; page++) {
+      const response = await this.request("GET", `/issues/${number}/comments?per_page=100&page=${page}`);
+      const comments = (await response.json()) as {
+        id: number;
+        body?: string;
+        performed_via_github_app?: { id: number } | null;
+      }[];
+      const found = comments.find((c) => c.body?.startsWith(marker) && c.performed_via_github_app?.id === appId);
+      if (found) return found.id;
+      if (comments.length < 100) return null;
+    }
+  }
+
+  async upsertComment(number: number, existing: number | null, body: string): Promise<void> {
+    if (existing) await this.request("PATCH", `/issues/comments/${existing}`, { body: { body } });
+    else await this.request("POST", `/issues/${number}/comments`, { body: { body } });
+  }
+}

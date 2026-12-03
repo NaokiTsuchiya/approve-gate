@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { FakeFile, FakePullRequest } from "../fakes/github.ts";
+import { withFakes } from "../fakes/msw.ts";
+import { GitHub, type PullRequest } from "./github.ts";
+import type { Annotation, ChangedFile, Outcome } from "./verdict.ts";
+
+const pr: FakePullRequest = {
+  number: 3,
+  title: "t",
+  body: null,
+  draft: false,
+  state: "open",
+  user: { login: "a" },
+  head: { sha: "head", ref: "feature" },
+  base: { sha: "base", ref: "main" },
+};
+
+const file = (filename: string): FakeFile => ({
+  filename,
+  status: "modified",
+  additions: 1,
+  deletions: 0,
+  changes: 1,
+  patch: "+x",
+});
+
+test("the fake's shapes satisfy what the client reads", () => {
+  const read: PullRequest = pr;
+  const changed: ChangedFile = file("a.ts");
+  assert.ok(read && changed);
+});
+
+const outcome = (annotations: number): Outcome => ({
+  verdict: "request_changes",
+  conclusion: "failure",
+  title: "t",
+  summary: "s".repeat(70_000),
+  annotations: Array.from(
+    { length: annotations },
+    (_, i): Annotation => ({
+      path: "a.ts",
+      start_line: i + 1,
+      end_line: i + 1,
+      annotation_level: "failure",
+      title: "x",
+      message: "m",
+    }),
+  ),
+});
+
+test("requests carry the token and the repository path", () =>
+  withFakes(async ({ github: fake }) => {
+    fake.addPullRequest("o", "r", pr, []);
+    assert.equal((await new GitHub("tok", "o", "r").pull(3)).head.sha, "head");
+    assert.deepEqual(fake.requests[0], { method: "GET", path: "/repos/o/r/pulls/3", authorization: "Bearer tok" });
+  }));
+
+test("files pages until a short page", () =>
+  withFakes(async ({ github: fake }) => {
+    fake.addPullRequest(
+      "o",
+      "r",
+      pr,
+      Array.from({ length: 230 }, (_, i) => file(`f${i}.ts`)),
+    );
+    assert.equal((await new GitHub("tok", "o", "r").files(3)).length, 230);
+  }));
+
+test("fileAt reads the file at the given ref, or null when missing", () =>
+  withFakes(async ({ github: fake }) => {
+    fake.setFile("o", "r", "base", ".github/approve-gate.yml", "extends: standard\n");
+    const github = new GitHub("tok", "o", "r");
+    assert.equal(await github.fileAt(".github/approve-gate.yml", "base"), "extends: standard\n");
+    assert.equal(await github.fileAt(".github/approve-gate.yml", "head"), null);
+  }));
+
+test("check runs: create, find by name and app, finish in chunks of 50", () =>
+  withFakes(async ({ github: fake }) => {
+    const github = new GitHub("tok", "o", "r");
+    assert.equal(await github.hasCheck("approve-gate", "head", fake.appId), false);
+    const id = await github.startCheck("approve-gate", "head");
+    assert.equal(await github.hasCheck("approve-gate", "head", fake.appId), true);
+    assert.equal(await github.hasCheck("approve-gate", "head", 1), false);
+
+    await github.finishCheck(id, outcome(120));
+    const [run] = fake.checkRuns;
+    assert.equal(run.updates, 3);
+    assert.equal(run.annotations.length, 120);
+    assert.equal(run.status, "completed");
+    assert.equal(run.conclusion, "failure");
+    assert.equal(run.output.summary?.length, 65_000);
+  }));
+
+test("finishCheck without annotations still completes the check run", () =>
+  withFakes(async ({ github: fake }) => {
+    const github = new GitHub("tok", "o", "r");
+    await github.finishCheck(await github.startCheck("approve-gate", "head"), outcome(0));
+    assert.equal(fake.checkRuns[0].conclusion, "failure");
+  }));
+
+test("findComment only matches our marker posted by our app, across pages", () =>
+  withFakes(async ({ github: fake }) => {
+    for (let i = 0; i < 120; i++) fake.addComment("o", "r", 3, { body: `c${i}`, performed_via_github_app: null });
+    fake.addComment("o", "r", 3, { body: "<!-- approve-gate -->", performed_via_github_app: { id: 99 } });
+    fake.addComment("o", "r", 3, { body: "<!-- approve-gate -->", performed_via_github_app: null });
+    const ours = fake.addComment("o", "r", 3, {
+      body: "<!-- approve-gate -->\nok",
+      performed_via_github_app: { id: fake.appId },
+    });
+    assert.equal(await new GitHub("tok", "o", "r").findComment(3, "<!-- approve-gate -->", fake.appId), ours.id);
+    assert.equal(await new GitHub("tok", "o", "r").findComment(4, "<!-- approve-gate -->", fake.appId), null);
+  }));
+
+test("upsertComment creates a comment, then edits it", () =>
+  withFakes(async ({ github: fake }) => {
+    const github = new GitHub("tok", "o", "r");
+    await github.upsertComment(3, null, "first");
+    const [created] = fake.comments("o", "r", 3);
+    await github.upsertComment(3, created.id, "second");
+    assert.deepEqual(
+      fake.comments("o", "r", 3).map((c) => c.body),
+      ["second"],
+    );
+  }));
+
+test("errors are raised with the status, except a missing file", () =>
+  withFakes(async ({ github: fake }) => {
+    const github = new GitHub("tok", "o", "r");
+    await assert.rejects(github.pull(3), /404/);
+    await assert.rejects(github.finishCheck(12345, outcome(0)), /404/);
+    fake.failNext(/^GET \/repos\/o\/r\/pulls\/3\/files$/, 502);
+    await assert.rejects(github.files(3), /502/);
+  }));

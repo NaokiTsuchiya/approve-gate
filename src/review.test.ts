@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import Anthropic from "@anthropic-ai/sdk";
+import type { Scenario } from "../fakes/anthropic.ts";
+import { withFakes } from "../fakes/msw.ts";
+import { buildSystemPrompt, buildUserPrompt, costUsd, type PullRequestContext, review } from "./review.ts";
+import type { Rule } from "./rules.ts";
+
+test("system prompt lists every rule with its id and severity", () => {
+  const prompt = buildSystemPrompt([
+    { id: "r1", title: "T", severity: "human", locked: false, body: "B", source: "standard" },
+  ]);
+  assert.match(prompt, /<rule id="r1" severity="human">\n# T\nB\n<\/rule>/);
+});
+
+test("user prompt marks renames and missing patches", () => {
+  const prompt = buildUserPrompt({
+    repository: "o/r",
+    number: 1,
+    title: "t",
+    body: "",
+    author: "a",
+    baseRef: "main",
+    files: [{ filename: "b.ts", previous_filename: "a.ts", additions: 0, deletions: 0 }],
+  });
+  assert.match(prompt, /# a\.ts -> b\.ts\n\(差分なし、またはバイナリ\)/);
+});
+
+test("cost counts cache reads and writes separately", () => {
+  const usage = {
+    input_tokens: 1_000_000,
+    output_tokens: 100_000,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 1_000_000,
+  } as never;
+  assert.equal(costUsd(usage), 4 + 2 + 0.2);
+});
+
+const rules: Rule[] = [{ id: "r1", title: "T", severity: "blocking", locked: false, body: "B", source: "standard" }];
+const context: PullRequestContext = {
+  repository: "o/r",
+  number: 1,
+  title: "t",
+  body: "",
+  author: "a",
+  baseRef: "main",
+  files: [{ filename: "a.ts", additions: 1, deletions: 0, patch: "+x" }],
+};
+const client = () => new Anthropic({ apiKey: "test", maxRetries: 0 });
+
+test("review sends the rules as a cached system prompt and asks for structured output", () =>
+  withFakes(async ({ anthropic }) => {
+    const result = await review(client(), rules, context, "medium");
+    assert.deepEqual(result.findings, []);
+    assert.equal(result.costUsd, 0.18);
+    const [request] = anthropic.requests;
+    assert.equal(request.model, "claude-opus-5-5");
+    assert.deepEqual(request.output_config?.effort, "medium");
+    assert.equal(request.output_config?.format?.type, "json_schema");
+    assert.ok(Array.isArray(request.system));
+    assert.deepEqual((request.system as { cache_control?: unknown }[])[0].cache_control, { type: "ephemeral" });
+  }));
+
+test("review returns the findings the model reports", () =>
+  withFakes(async ({ anthropic }) => {
+    anthropic.enqueue({
+      kind: "review",
+      review: {
+        summary: "s",
+        findings: [{ rule_id: "r1", path: "a.ts", line: 1, message: "m" }],
+        needs_human_reason: null,
+      },
+    });
+    const result = await review(client(), rules, context, "medium");
+    assert.deepEqual(result.findings, [{ rule_id: "r1", path: "a.ts", line: 1, message: "m" }]);
+  }));
+
+for (const [name, scenario] of [
+  ["a refusal", { kind: "stop", stopReason: "refusal", text: "" }],
+  ["a response cut off by max_tokens", { kind: "stop", stopReason: "max_tokens", text: '{"summary": "' }],
+  ["a response that is not the requested JSON", { kind: "review", review: { summary: 1 } as never }],
+] as const) {
+  test(`${name} needs a human`, () =>
+    withFakes(async ({ anthropic }) => {
+      anthropic.enqueue(scenario as Scenario);
+      const result = await review(client(), rules, context, "medium");
+      assert.ok(result.needsHumanReason);
+      assert.deepEqual(result.findings, []);
+    }));
+}
+
+test("API errors are raised for the caller to handle", () =>
+  withFakes(async ({ anthropic }) => {
+    anthropic.enqueue({
+      kind: "error",
+      status: 400,
+      type: "invalid_request_error",
+      message: "credit balance is too low",
+    });
+    await assert.rejects(review(client(), rules, context, "medium"), /credit balance is too low/);
+  }));
