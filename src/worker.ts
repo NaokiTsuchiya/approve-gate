@@ -5,7 +5,7 @@ import { COMMENT_MARKER, commentBody, humanOutcome, type Outcome, shouldComment,
 
 export type GitHubClient = Pick<
   GitHub,
-  "pull" | "files" | "fileAt" | "hasCheck" | "startCheck" | "finishCheck" | "findComment" | "upsertComment"
+  "pull" | "files" | "fileAt" | "hasCheck" | "startCheck" | "finishCheck" | "findComment" | "upsertComment" | "approve"
 >;
 
 export interface WorkerDeps {
@@ -34,6 +34,14 @@ async function comment(github: GitHubClient, job: Job, outcome: Outcome, deps: W
   }
 }
 
+async function approve(github: GitHubClient, job: Job, deps: WorkerDeps): Promise<void> {
+  try {
+    await github.approve(job.number, job.headSha, "approve-gate: 低リスクと判定したので承認する。");
+  } catch (error) {
+    deps.log({ job, approveError: String(error) });
+  }
+}
+
 export async function processJob(job: Job, deps: WorkerDeps): Promise<JobResult> {
   const github = await deps.github(job);
   const pr = await github.pull(job.number);
@@ -52,6 +60,7 @@ export async function processJob(job: Job, deps: WorkerDeps): Promise<JobResult>
       review: deps.review,
     });
     await github.finishCheck(checkId, result.outcome);
+    if (result.outcome.verdict === "approve") await approve(github, job, deps);
     await comment(github, job, result.outcome, deps);
     deps.log({ job, verdict: result.outcome.verdict, costUsd: result.costUsd });
     return { verdict: result.outcome.verdict, costUsd: result.costUsd };

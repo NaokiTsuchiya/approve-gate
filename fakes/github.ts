@@ -33,6 +33,12 @@ export interface FakeCheckRun {
   updates: number;
 }
 
+export interface FakeReview {
+  commit_id: string;
+  event: string;
+  body: string;
+}
+
 export interface FakeComment {
   id: number;
   body: string;
@@ -44,6 +50,7 @@ interface FakeRepo {
   files: Map<number, FakeFile[]>;
   contents: Map<string, string>;
   comments: Map<number, FakeComment[]>;
+  reviews: Map<number, FakeReview[]>;
 }
 
 interface RouteContext {
@@ -81,7 +88,7 @@ export class FakeGitHub {
     const key = `${owner}/${name}`;
     let repo = this.repos.get(key);
     if (!repo) {
-      repo = { pulls: new Map(), files: new Map(), contents: new Map(), comments: new Map() };
+      repo = { pulls: new Map(), files: new Map(), contents: new Map(), comments: new Map(), reviews: new Map() };
       this.repos.set(key, repo);
     }
     return repo;
@@ -107,6 +114,10 @@ export class FakeGitHub {
 
   comments(owner: string, name: string, number: number): FakeComment[] {
     return this.repo(owner, name).comments.get(number) ?? [];
+  }
+
+  reviews(owner: string, name: string, number: number): FakeReview[] {
+    return this.repo(owner, name).reviews.get(number) ?? [];
   }
 
   failNext(match: RegExp, status: number): void {
@@ -224,6 +235,16 @@ export class FakeGitHub {
           run.annotations.push(...(input.output.annotations ?? []));
         }
         return json(run);
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/pulls\/(\d+)\/reviews$/,
+      handle: (m, { repo, body }) => {
+        const list = repo.reviews.get(Number(m[1])) ?? [];
+        list.push(body as FakeReview);
+        repo.reviews.set(Number(m[1]), list);
+        return json({ id: this.nextId++, state: "APPROVED" });
       },
     },
     {

@@ -208,6 +208,8 @@ test("a clean review passes the check without a comment", async () => {
   assert.equal((await completedCheck(1)).conclusion, "success");
   const [created] = await githubRequests("POST", `${REPO_PATH}/check-runs`);
   assert.equal((JSON.parse(created.body) as { name: string }).name, "approve-gate");
+  const [review] = await githubRequests("POST", `${REPO_PATH}/pulls/1/reviews`);
+  assert.equal((JSON.parse(review.body) as { event: string }).event, "APPROVE");
   assert.deepEqual(await comments(1), []);
 });
 
@@ -223,6 +225,7 @@ test("a finding hands the PR to a human and comments on it", async () => {
   const check = await completedCheck(2);
   assert.equal(check.conclusion, "action_required");
   assert.equal(check.output?.annotations?.length, 1);
+  assert.deepEqual(await githubRequests("POST", `${REPO_PATH}/pulls/2/reviews`), []);
   const [comment] = await comments(2);
   assert.match(comment, /<!-- approve-gate -->/);
   assert.match(comment, /API キーが書かれている/);

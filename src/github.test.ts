@@ -132,3 +132,9 @@ test("errors are raised with the status, except a missing file", () =>
     fake.failNext(/^GET \/repos\/o\/r\/pulls\/3\/files$/, 502);
     await assert.rejects(github.files(3), /502/);
   }));
+
+test("approve submits an approving review on the given commit", () =>
+  withFakes(async ({ github: fake }) => {
+    await new GitHub("tok", "o", "r").approve(3, "head", "ok");
+    assert.deepEqual(fake.reviews("o", "r", 3), [{ commit_id: "head", event: "APPROVE", body: "ok" }]);
+  }));

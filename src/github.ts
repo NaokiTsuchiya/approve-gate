@@ -122,6 +122,10 @@ export class GitHub {
     }
   }
 
+  async approve(number: number, headSha: string, body: string): Promise<void> {
+    await this.request("POST", `/pulls/${number}/reviews`, { body: { commit_id: headSha, event: "APPROVE", body } });
+  }
+
   async upsertComment(number: number, existing: number | null, body: string): Promise<void> {
     if (existing) await this.request("PATCH", `/issues/comments/${existing}`, { body: { body } });
     else await this.request("POST", `/issues/${number}/comments`, { body: { body } });

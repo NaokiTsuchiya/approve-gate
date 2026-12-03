@@ -2,11 +2,17 @@
 
 pull request を自動で承認してよいかを、ルールに照らして判定する GitHub App。形で決まるルールはコードで、意味を読む必要があるルールは Claude で確かめ、App 名義の check run（`approve-gate`）で結果を返す。全体像は [docs/architecture.md](docs/architecture.md)、設計の判断は `NaokiTsuchiya/infra` の ADR-0043。
 
+## 役割
+
+「この PR は、人が見なくてもマージしてよいか」だけを決める。ルールは「人に委ねる理由になるリスク」の一覧で、どれにも当てはまらなければ低リスクとして App が approve する。コードの良し悪しの指摘や修正の提案はしない（レビューエージェントの役目で、gate には持たせない）。
+
+CI の完了は待たない。gate は「人が見なくてよいか」、CI は「壊れていないか」を見るので、両方を required にしてマージの条件にする。approve は commit に付くので、push すれば ruleset の「push で approve を外す」設定で外れる。
+
 ## 判定
 
 | 判定 | check run の結論 | 条件 |
 |---|---|---|
-| 承認 | `success` | 反しているルールがない、または `warning` のルールだけ |
+| 承認 | `success`（App が approve のレビューを付ける） | 当てはまるルールがない、または `warning` のルールだけ |
 | 人に委ねる | `action_required` | `human` のルールに当てはまる、Claude が判断できない、gate がエラーで止まった（API のクレジット切れを含む） |
 | — | `neutral` | draft（Ready for review で判定する） |
 
