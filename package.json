@@ -22,8 +22,10 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
+    "@octokit/openapi-types": "^29.0.1",
     "@types/node": "^26.6.10",
     "esbuild": "^0.28.2",
+    "msw": "^3.0.8",
     "typescript": "^7.0.2"
   }
 }

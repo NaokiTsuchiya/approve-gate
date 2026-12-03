@@ -1,6 +1,5 @@
 import type { Annotation, ChangedFile, Outcome } from "./verdict.ts";
 
-const API = "https://api.github.com";
 const MAX_FILES = 3000;
 const ANNOTATIONS_PER_REQUEST = 50;
 const SUMMARY_LIMIT = 65_000;
@@ -20,22 +19,22 @@ export class GitHub {
   private readonly token: string;
   private readonly owner: string;
   private readonly repo: string;
-  private readonly fetch: typeof fetch;
+  private readonly baseUrl: string;
 
-  constructor(token: string, owner: string, repo: string, fetchImpl: typeof fetch = fetch) {
+  constructor(token: string, owner: string, repo: string, baseUrl = "https://api.github.com") {
     this.token = token;
     this.owner = owner;
     this.repo = repo;
-    this.fetch = fetchImpl;
+    this.baseUrl = baseUrl;
   }
 
   private async request(
     method: string,
     path: string,
-    body?: unknown,
-    accept = "application/vnd.github+json",
+    options: { body?: unknown; accept?: string; allowMissing?: boolean } = {},
   ): Promise<Response> {
-    const response = await this.fetch(`${API}/repos/${this.owner}/${this.repo}${path}`, {
+    const { body, accept = "application/vnd.github+json", allowMissing = false } = options;
+    const response = await fetch(`${this.baseUrl}/repos/${this.owner}/${this.repo}${path}`, {
       method,
       headers: {
         authorization: `Bearer ${this.token}`,
@@ -46,7 +45,7 @@ export class GitHub {
       },
       body: body ? JSON.stringify(body) : undefined,
     });
-    if (!response.ok && response.status !== 404) {
+    if (!response.ok && !(allowMissing && response.status === 404)) {
       throw new Error(`GitHub ${method} ${path}: ${response.status} ${await response.text()}`);
     }
     return response;
@@ -54,7 +53,6 @@ export class GitHub {
 
   async pull(number: number): Promise<PullRequest> {
     const response = await this.request("GET", `/pulls/${number}`);
-    if (response.status === 404) throw new Error(`PR #${number} not found`);
     return (await response.json()) as PullRequest;
   }
 
@@ -70,12 +68,10 @@ export class GitHub {
   }
 
   async fileAt(path: string, ref: string): Promise<string | null> {
-    const response = await this.request(
-      "GET",
-      `/contents/${path}?ref=${encodeURIComponent(ref)}`,
-      undefined,
-      "application/vnd.github.raw+json",
-    );
+    const response = await this.request("GET", `/contents/${path}?ref=${encodeURIComponent(ref)}`, {
+      accept: "application/vnd.github.raw+json",
+      allowMissing: true,
+    });
     return response.status === 404 ? null : await response.text();
   }
 
@@ -84,12 +80,13 @@ export class GitHub {
       "GET",
       `/commits/${headSha}/check-runs?check_name=${encodeURIComponent(name)}&app_id=${appId}&per_page=1`,
     );
-    if (response.status === 404) return false;
     return ((await response.json()) as { total_count: number }).total_count > 0;
   }
 
   async startCheck(name: string, headSha: string): Promise<number> {
-    const response = await this.request("POST", "/check-runs", { name, head_sha: headSha, status: "in_progress" });
+    const response = await this.request("POST", "/check-runs", {
+      body: { name, head_sha: headSha, status: "in_progress" },
+    });
     return ((await response.json()) as { id: number }).id;
   }
 
@@ -103,8 +100,10 @@ export class GitHub {
     for (const [index, annotations] of chunks.entries()) {
       const last = index === chunks.length - 1;
       await this.request("PATCH", `/check-runs/${id}`, {
-        output: { ...output, annotations },
-        ...(last ? { status: "completed", conclusion: outcome.conclusion } : {}),
+        body: {
+          output: { ...output, annotations },
+          ...(last ? { status: "completed", conclusion: outcome.conclusion } : {}),
+        },
       });
     }
   }
@@ -124,7 +123,7 @@ export class GitHub {
   }
 
   async upsertComment(number: number, existing: number | null, body: string): Promise<void> {
-    if (existing) await this.request("PATCH", `/issues/comments/${existing}`, { body });
-    else await this.request("POST", `/issues/${number}/comments`, { body });
+    if (existing) await this.request("PATCH", `/issues/comments/${existing}`, { body: { body } });
+    else await this.request("POST", `/issues/${number}/comments`, { body: { body } });
   }
 }

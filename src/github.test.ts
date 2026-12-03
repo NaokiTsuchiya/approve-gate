@@ -1,46 +1,35 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { GitHub } from "./github.ts";
-import type { Annotation, Outcome } from "./verdict.ts";
+import type { FakeFile, FakePullRequest } from "../fakes/github.ts";
+import { withFakes } from "../fakes/msw.ts";
+import { GitHub, type PullRequest } from "./github.ts";
+import type { Annotation, ChangedFile, Outcome } from "./verdict.ts";
 
-interface Call {
-  method: string;
-  url: string;
-  headers: Record<string, string>;
-  body: unknown;
-}
-
-type Route = (call: Call) => Response;
-
-function fakeFetch(routes: Route[]) {
-  const calls: Call[] = [];
-  const impl = (async (input: string | URL | Request, init?: RequestInit) => {
-    const call: Call = {
-      method: init?.method ?? "GET",
-      url: String(input),
-      headers: (init?.headers ?? {}) as Record<string, string>,
-      body: init?.body ? JSON.parse(String(init.body)) : undefined,
-    };
-    calls.push(call);
-    const route = routes.shift();
-    if (!route) throw new Error(`unexpected request ${call.method} ${call.url}`);
-    return route(call);
-  }) as typeof fetch;
-  return { impl, calls };
-}
-
-const json =
-  (value: unknown, status = 200) =>
-  () =>
-    new Response(JSON.stringify(value), { status });
-const text =
-  (value: string, status = 200) =>
-  () =>
-    new Response(value, { status });
-const client = (routes: Route[]) => {
-  const fake = fakeFetch(routes);
-  return { github: new GitHub("tok", "o", "r", fake.impl), calls: fake.calls };
+const pr: FakePullRequest = {
+  number: 3,
+  title: "t",
+  body: null,
+  draft: false,
+  state: "open",
+  user: { login: "a" },
+  head: { sha: "head", ref: "feature" },
+  base: { sha: "base", ref: "main" },
 };
+
+const file = (filename: string): FakeFile => ({
+  filename,
+  status: "modified",
+  additions: 1,
+  deletions: 0,
+  changes: 1,
+  patch: "+x",
+});
+
+test("the fake's shapes satisfy what the client reads", () => {
+  const read: PullRequest = pr;
+  const changed: ChangedFile = file("a.ts");
+  assert.ok(read && changed);
+});
 
 const outcome = (annotations: number): Outcome => ({
   verdict: "request_changes",
@@ -60,98 +49,86 @@ const outcome = (annotations: number): Outcome => ({
   ),
 });
 
-test("requests carry the token, API version and repository path", async () => {
-  const { github, calls } = client([json({ number: 3 })]);
-  await github.pull(3);
-  assert.equal(calls[0].url, "https://api.github.com/repos/o/r/pulls/3");
-  assert.equal(calls[0].headers.authorization, "Bearer tok");
-  assert.equal(calls[0].headers["x-github-api-version"], "2022-11-28");
-});
+test("requests carry the token and the repository path", () =>
+  withFakes(async ({ github: fake }) => {
+    fake.addPullRequest("o", "r", pr, []);
+    assert.equal((await new GitHub("tok", "o", "r").pull(3)).head.sha, "head");
+    assert.deepEqual(fake.requests[0], { method: "GET", path: "/repos/o/r/pulls/3", authorization: "Bearer tok" });
+  }));
 
-test("errors other than 404 are raised with the status and body", async () => {
-  const { github } = client([text("boom", 502)]);
-  await assert.rejects(github.pull(3), /502 boom/);
-});
+test("files pages until a short page", () =>
+  withFakes(async ({ github: fake }) => {
+    fake.addPullRequest(
+      "o",
+      "r",
+      pr,
+      Array.from({ length: 230 }, (_, i) => file(`f${i}.ts`)),
+    );
+    assert.equal((await new GitHub("tok", "o", "r").files(3)).length, 230);
+  }));
 
-test("a missing PR is an error", async () => {
-  const { github } = client([text("", 404)]);
-  await assert.rejects(github.pull(3), /not found/);
-});
+test("fileAt reads the file at the given ref, or null when missing", () =>
+  withFakes(async ({ github: fake }) => {
+    fake.setFile("o", "r", "base", ".github/approve-gate.yml", "extends: standard\n");
+    const github = new GitHub("tok", "o", "r");
+    assert.equal(await github.fileAt(".github/approve-gate.yml", "base"), "extends: standard\n");
+    assert.equal(await github.fileAt(".github/approve-gate.yml", "head"), null);
+  }));
 
-test("files pages until a short page", async () => {
-  const full = Array.from({ length: 100 }, (_, i) => ({ filename: `f${i}`, additions: 1, deletions: 0 }));
-  const { github, calls } = client([json(full), json([{ filename: "last", additions: 0, deletions: 0 }])]);
-  assert.equal((await github.files(5)).length, 101);
-  assert.match(calls[1].url, /page=2$/);
-});
+test("check runs: create, find by name and app, finish in chunks of 50", () =>
+  withFakes(async ({ github: fake }) => {
+    const github = new GitHub("tok", "o", "r");
+    assert.equal(await github.hasCheck("approve-gate", "head", fake.appId), false);
+    const id = await github.startCheck("approve-gate", "head");
+    assert.equal(await github.hasCheck("approve-gate", "head", fake.appId), true);
+    assert.equal(await github.hasCheck("approve-gate", "head", 1), false);
 
-test("fileAt returns raw text, or null when the file is missing", async () => {
-  const { github, calls } = client([text("extends: standard\n"), text("", 404)]);
-  assert.equal(await github.fileAt(".github/approve-gate.yml", "base sha"), "extends: standard\n");
-  assert.equal(calls[0].headers.accept, "application/vnd.github.raw+json");
-  assert.match(calls[0].url, /ref=base%20sha$/);
-  assert.equal(await github.fileAt(".github/approve-gate.yml", "x"), null);
-});
+    await github.finishCheck(id, outcome(120));
+    const [run] = fake.checkRuns;
+    assert.equal(run.updates, 3);
+    assert.equal(run.annotations.length, 120);
+    assert.equal(run.status, "completed");
+    assert.equal(run.conclusion, "failure");
+    assert.equal(run.output.summary?.length, 65_000);
+  }));
 
-test("hasCheck filters by check name and app", async () => {
-  const { github, calls } = client([json({ total_count: 1 }), json({ total_count: 0 })]);
-  assert.equal(await github.hasCheck("approve-gate", "abc", 42), true);
-  assert.match(calls[0].url, /\/commits\/abc\/check-runs\?check_name=approve-gate&app_id=42/);
-  assert.equal(await github.hasCheck("approve-gate", "abc", 42), false);
-});
+test("finishCheck without annotations still completes the check run", () =>
+  withFakes(async ({ github: fake }) => {
+    const github = new GitHub("tok", "o", "r");
+    await github.finishCheck(await github.startCheck("approve-gate", "head"), outcome(0));
+    assert.equal(fake.checkRuns[0].conclusion, "failure");
+  }));
 
-test("startCheck creates an in-progress check run on the head", async () => {
-  const { github, calls } = client([json({ id: 77 })]);
-  assert.equal(await github.startCheck("approve-gate", "abc"), 77);
-  assert.deepEqual(calls[0].body, { name: "approve-gate", head_sha: "abc", status: "in_progress" });
-});
+test("findComment only matches our marker posted by our app, across pages", () =>
+  withFakes(async ({ github: fake }) => {
+    for (let i = 0; i < 120; i++) fake.addComment("o", "r", 3, { body: `c${i}`, performed_via_github_app: null });
+    fake.addComment("o", "r", 3, { body: "<!-- approve-gate -->", performed_via_github_app: { id: 99 } });
+    fake.addComment("o", "r", 3, { body: "<!-- approve-gate -->", performed_via_github_app: null });
+    const ours = fake.addComment("o", "r", 3, {
+      body: "<!-- approve-gate -->\nok",
+      performed_via_github_app: { id: fake.appId },
+    });
+    assert.equal(await new GitHub("tok", "o", "r").findComment(3, "<!-- approve-gate -->", fake.appId), ours.id);
+    assert.equal(await new GitHub("tok", "o", "r").findComment(4, "<!-- approve-gate -->", fake.appId), null);
+  }));
 
-test("finishCheck sends annotations in chunks of 50 and completes on the last one", async () => {
-  const { github, calls } = client([json({}), json({}), json({})]);
-  await github.finishCheck(9, outcome(120));
-  const bodies = calls.map((c) => c.body as { status?: string; output: { summary: string; annotations: unknown[] } });
-  assert.deepEqual(
-    bodies.map((b) => b.output.annotations.length),
-    [50, 50, 20],
-  );
-  assert.deepEqual(
-    bodies.map((b) => b.status),
-    [undefined, undefined, "completed"],
-  );
-  assert.equal(bodies[0].output.summary.length, 65_000);
-});
+test("upsertComment creates a comment, then edits it", () =>
+  withFakes(async ({ github: fake }) => {
+    const github = new GitHub("tok", "o", "r");
+    await github.upsertComment(3, null, "first");
+    const [created] = fake.comments("o", "r", 3);
+    await github.upsertComment(3, created.id, "second");
+    assert.deepEqual(
+      fake.comments("o", "r", 3).map((c) => c.body),
+      ["second"],
+    );
+  }));
 
-test("finishCheck without annotations still completes the check run", async () => {
-  const { github, calls } = client([json({})]);
-  await github.finishCheck(9, outcome(0));
-  assert.equal((calls[0].body as { conclusion: string }).conclusion, "failure");
-});
-
-test("findComment only matches our marker posted by our app", async () => {
-  const { github } = client([
-    json([
-      { id: 1, body: "<!-- approve-gate -->", performed_via_github_app: { id: 99 } },
-      { id: 2, body: "<!-- approve-gate -->", performed_via_github_app: null },
-      { id: 3, body: "<!-- approve-gate -->\nok", performed_via_github_app: { id: 42 } },
-    ]),
-  ]);
-  assert.equal(await github.findComment(1, "<!-- approve-gate -->", 42), 3);
-});
-
-test("findComment returns null after the last page", async () => {
-  const { github } = client([json([])]);
-  assert.equal(await github.findComment(1, "<!-- approve-gate -->", 42), null);
-});
-
-test("upsertComment edits an existing comment or creates one", async () => {
-  const { github, calls } = client([json({}), json({})]);
-  await github.upsertComment(4, 10, "a");
-  await github.upsertComment(4, null, "b");
-  assert.deepEqual(
-    calls.map((c) => [c.method, c.url.replace("https://api.github.com/repos/o/r", "")]),
-    [
-      ["PATCH", "/issues/comments/10"],
-      ["POST", "/issues/4/comments"],
-    ],
-  );
-});
+test("errors are raised with the status, except a missing file", () =>
+  withFakes(async ({ github: fake }) => {
+    const github = new GitHub("tok", "o", "r");
+    await assert.rejects(github.pull(3), /404/);
+    await assert.rejects(github.finishCheck(12345, outcome(0)), /404/);
+    fake.failNext(/^GET \/repos\/o\/r\/pulls\/3\/files$/, 502);
+    await assert.rejects(github.files(3), /502/);
+  }));

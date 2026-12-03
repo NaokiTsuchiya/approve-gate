@@ -84,13 +84,27 @@ export function costUsd(usage: Anthropic.Usage): number {
   );
 }
 
+function parseReview(response: Anthropic.Message): z.infer<typeof ReviewSchema> | string {
+  if (response.stop_reason !== "end_turn")
+    return `モデルの応答が途中で終わった（stop_reason: ${response.stop_reason}）`;
+  const text = response.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return "モデルの応答が JSON として読めない";
+  }
+  const parsed = ReviewSchema.safeParse(json);
+  return parsed.success ? parsed.data : "モデルの応答が判定の形になっていない";
+}
+
 export async function review(
   client: Anthropic,
   rules: Rule[],
   pr: PullRequestContext,
   effort: "low" | "medium" | "high",
 ): Promise<ReviewResult> {
-  const response = await client.messages.parse({
+  const response = await client.messages.create({
     model: MODEL,
     max_tokens: 16000,
     output_config: { effort, format: zodOutputFormat(ReviewSchema) },
@@ -99,14 +113,9 @@ export async function review(
   });
 
   const cost = costUsd(response.usage);
-  const parsed = response.parsed_output;
-  if (response.stop_reason !== "end_turn" || !parsed) {
-    return {
-      summary: "モデルが判定を返さなかった。",
-      findings: [],
-      needsHumanReason: `モデルの応答が判定として読めない（stop_reason: ${response.stop_reason}）`,
-      costUsd: cost,
-    };
+  const parsed = parseReview(response);
+  if (typeof parsed === "string") {
+    return { summary: "モデルが判定を返さなかった。", findings: [], needsHumanReason: parsed, costUsd: cost };
   }
   return {
     summary: parsed.summary,
