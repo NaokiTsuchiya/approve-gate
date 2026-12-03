@@ -4,13 +4,29 @@ on:
   pull_request:
   push:
     branches: [main]
-  schedule:
-    - cron: "17 0 * * 1"
 
 permissions:
   contents: read # checkout
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mutation: ${{ steps.select.outputs.mutation }}
+      e2e: ${{ steps.select.outputs.e2e }}
+      mutation-targets: ${{ steps.select.outputs.mutation-targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          version: 2026.11.14
+      - id: select
+        run: node scripts/ci/select-jobs.ts
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -28,6 +44,8 @@ jobs:
       - run: pnpm run build
 
   mutation:
+    needs: changes
+    if: needs.changes.outputs.mutation == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -38,7 +56,9 @@ jobs:
         with:
           version: 2026.11.14
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run test:mutation
+      - env:
+          MUTATION_TARGETS: ${{ needs.changes.outputs.mutation-targets }}
+        run: node scripts/ci/mutation.ts
 
   audit:
     runs-on: ubuntu-latest
@@ -53,6 +73,8 @@ jobs:
       - run: pnpm audit --prod --audit-level low
 
   e2e:
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -69,3 +91,15 @@ jobs:
       - run: pnpm run e2e
       - if: failure()
         run: docker compose -f e2e/compose.yaml logs
+
+  ci-ok:
+    if: always()
+    needs: [changes, test, mutation, audit, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions: {}
+    steps:
+      - if: >-
+          contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') ||
+          needs.changes.result != 'success' || needs.test.result != 'success' || needs.audit.result != 'success'
+        run: exit 1

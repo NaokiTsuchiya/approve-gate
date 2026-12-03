@@ -2,10 +2,10 @@
   "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
   "testRunner": "command",
   "commandRunner": {
-    "command": "node --test --test-isolation=none 'src/**/*.test.ts'"
+    "command": "node --test --test-isolation=none 'src/**/*.test.ts' 'scripts/**/*.test.ts'"
   },
   "coverageAnalysis": "off",
-  "mutate": ["src/**/*.ts", "!src/**/*.test.ts"],
+  "mutate": ["src/**/*.ts", "scripts/ci/changes.ts", "!src/**/*.test.ts"],
   "reporters": ["clear-text", "progress", "html", "json"],
   "htmlReporter": {
     "fileName": "reports/mutation/index.html"

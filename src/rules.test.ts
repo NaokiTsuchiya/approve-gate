@@ -234,7 +234,10 @@ test("override.with: null replaces the params and is rejected", () => {
 
 test("a disabled standard rule cannot be redefined by the repository under the same id", () => {
   const { config } = parseRepoConfig("disable: [a]\nrules:\n  - { id: a, severity: warning, description: 緩い }\n");
-  const { rules, warnings } = mergeRules([rule("a")], config);
-  assert.deepEqual(rules, []);
+  const { rules, warnings } = mergeRules([rule("a"), rule("b")], config);
+  assert.deepEqual(
+    rules.map((r) => [r.id, r.source]),
+    [["b", "standard"]],
+  );
   assert.deepEqual(warnings, ["rules: a は標準ルールと id が重なるので無視した"]);
 });
