@@ -188,9 +188,6 @@ importers:
       '@anthropic-ai/sdk':
         specifier: ^1.14.0
         version: 1.14.0(zod@4.6.7)
-      '@aws-sdk/client-dynamodb':
-        specifier: ^3.1177.0
-        version: 3.1177.0
       '@aws-sdk/client-ssm':
         specifier: ^3.1177.0
         version: 3.1177.0
@@ -224,10 +221,6 @@ packages:
     peerDependenciesMeta:
       zod:
         optional: true
-
-  '@aws-sdk/client-dynamodb@3.1177.0':
-    resolution: {integrity: sha512-wf4wO/ANS6z8r929K25Y+/0+KP96I6DbE7At6FpxKfuRjMmRWYsLzYw6EcPc/qsfB5lZVQbZfql1eNI0Z7skrQ==}
-    engines: {node: '>=20.0.0'}
 
   '@aws-sdk/client-ssm@3.1177.0':
     resolution: {integrity: sha512-RY6sBAjNNa5oCqkDzKIHazRcUSVw/Bmi6PMlWJy+5h7BfcP2yJ8fpoe6QgBvr5M+orE+AlUh/3y7wCpuiuBf/Q==}
@@ -267,18 +260,6 @@ packages:
 
   '@aws-sdk/credential-provider-web-identity@3.972.92':
     resolution: {integrity: sha512-AKaUwpy1wPN3B/byFWuvL6v+Qk8Gm840InZJw/bA1A+ciCL3zkzBUyEgxdeghJPEe79VKLs6BvbME74MQa3YKg==}
-    engines: {node: '>=20.0.0'}
-
-  '@aws-sdk/dynamodb-codec@3.973.60':
-    resolution: {integrity: sha512-Ic9CaaSNJVp208gt1hdBo7xUi3ptZbC64HyD+9hwocH2YB5ADlTf/Hq2CTFdsvEjDHf7OTi7tTVATCpSpS8hOQ==}
-    engines: {node: '>=20.0.0'}
-
-  '@aws-sdk/endpoint-cache@3.972.11':
-    resolution: {integrity: sha512-8q1ICxcDjHId3bBryuu/j+1L9y5/3uQnwzLDt5j2ElcjZSoWmFtymdJy7OjLrluSMe0Z4mq5bcH4fxBXvlEHfw==}
-    engines: {node: '>=20.0.0'}
-
-  '@aws-sdk/middleware-endpoint-discovery@3.972.40':
-    resolution: {integrity: sha512-9g7AAX6qmX1QT+35RHa39e3J2SywayBfnFZNlsvqn0qRP20GEmW5VmR1nms3+vUkc3ZP3wKhFOfEqDpeXP2pYQ==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/nested-clients@3.998.5':
@@ -683,12 +664,6 @@ packages:
   json-with-bigint@3.5.12:
     resolution: {integrity: sha512-uwbF/wSSuOgC7qqlq27Xp5B6a2MHVug3t0idZdTqu0JnlFvgJuH7ju+KAk/J06C7GfhoYy2gnb9wz2INqcne7w==}
 
-  mnemonist@0.38.3:
-    resolution: {integrity: sha512-2K9QYubXx/NAjv4VLq1d1Ly8pWNC5L3BrixtdkyTegXWJIqY+zLNDhhX/A+ZwWt70tB1S8H4BE8FLYEFyNoOBw==}
-
-  obliterator@1.6.1:
-    resolution: {integrity: sha512-9WXswnqINnnhOG/5SLimUlzuU1hFJUc8zkwyD59Sd+dPOMf05PmnYG/d6Q7HZ+KmgkZJa1PxRso6QdM3sTNHig==}
-
   standardwebhooks@1.3.0:
     resolution: {integrity: sha512-5W9skHjqAm2dlA9wWvglTP+oX47JX4lFXVk1aJV7+TG1snvTR4QXaVgPscEzvOw9GRreeavMwbqEeL+MGhZHCg==}
 
@@ -733,19 +708,6 @@ snapshots:
       standardwebhooks: 1.3.0
     optionalDependencies:
       zod: 4.6.7
-
-  '@aws-sdk/client-dynamodb@3.1177.0':
-    dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/credential-provider-node': 3.972.99
-      '@aws-sdk/dynamodb-codec': 3.973.60
-      '@aws-sdk/middleware-endpoint-discovery': 3.972.40
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
-      '@smithy/fetch-http-handler': 5.8.1
-      '@smithy/node-http-handler': 4.14.2
-      '@smithy/types': 4.20.0
-      tslib: 2.9.1
 
   '@aws-sdk/client-ssm@3.1177.0':
     dependencies:
@@ -848,26 +810,6 @@ snapshots:
     dependencies:
       '@aws-sdk/core': 3.981.2
       '@aws-sdk/nested-clients': 3.998.5
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
-      '@smithy/types': 4.20.0
-      tslib: 2.9.1
-
-  '@aws-sdk/dynamodb-codec@3.973.60':
-    dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@smithy/core': 3.41.1
-      '@smithy/types': 4.20.0
-      tslib: 2.9.1
-
-  '@aws-sdk/endpoint-cache@3.972.11':
-    dependencies:
-      mnemonist: 0.38.3
-      tslib: 2.9.1
-
-  '@aws-sdk/middleware-endpoint-discovery@3.972.40':
-    dependencies:
-      '@aws-sdk/endpoint-cache': 3.972.11
       '@aws-sdk/types': 3.975.1
       '@smithy/core': 3.41.1
       '@smithy/types': 4.20.0
@@ -1201,12 +1143,6 @@ snapshots:
       ts-algebra: 2.0.0
 
   json-with-bigint@3.5.12: {}
-
-  mnemonist@0.38.3:
-    dependencies:
-      obliterator: 1.6.1
-
-  obliterator@1.6.1: {}
 
   standardwebhooks@1.3.0:
     dependencies:

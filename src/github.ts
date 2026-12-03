@@ -67,6 +67,12 @@ export class GitHub {
     return response.status === 404 ? null : await response.text();
   }
 
+  async hasCheck(name: string, headSha: string, appId: number): Promise<boolean> {
+    const response = await this.request("GET", `/commits/${headSha}/check-runs?check_name=${encodeURIComponent(name)}&app_id=${appId}&per_page=1`);
+    if (response.status === 404) return false;
+    return ((await response.json()) as { total_count: number }).total_count > 0;
+  }
+
   async startCheck(name: string, headSha: string): Promise<number> {
     const response = await this.request("POST", "/check-runs", { name, head_sha: headSha, status: "in_progress" });
     return ((await response.json()) as { id: number }).id;

@@ -11,11 +11,10 @@ interface Options {
   pr?: Partial<PullRequest>;
   changed?: ChangedFile[];
   config?: string | null;
-  spent?: number;
 }
 
 function setup(options: Options = {}) {
-  const calls = { review: 0, recorded: [] as number[], configRef: "" };
+  const calls = { review: 0, configRef: "" };
   const pr: PullRequest = {
     number: 1,
     title: "t",
@@ -28,7 +27,6 @@ function setup(options: Options = {}) {
     ...options.pr,
   };
   const deps: GateDeps = {
-    pull: async () => pr,
     files: async () => options.changed ?? [{ filename: "a.ts", additions: 1, deletions: 1, patch: "+x" }],
     fileAt: async (_path, ref) => {
       calls.configRef = ref;
@@ -39,49 +37,36 @@ function setup(options: Options = {}) {
       calls.review++;
       return { summary: "ok", findings: [], needsHumanReason: null, costUsd: 0.1 };
     },
-    budget: {
-      spent: async () => options.spent ?? 0,
-      record: async (cost) => {
-        calls.recorded.push(cost);
-      },
-    },
-    monthlyLimitUsd: 50,
   };
-  return { deps, calls };
+  return { pr, deps, calls };
 }
 
-test("clean PR is approved, reads config from base and records its cost", async () => {
-  const { deps, calls } = setup();
-  const result = await runGate("o/r", 1, deps);
+test("clean PR is approved, reads config from base and reports its cost", async () => {
+  const { pr, deps, calls } = setup();
+  const result = await runGate("o/r", pr, deps);
   assert.equal(result.outcome.conclusion, "success");
-  assert.deepEqual(calls.recorded, [0.1]);
+  assert.equal(result.costUsd, 0.1);
   assert.equal(calls.configRef, "base");
 });
 
 test("draft PRs are not reviewed", async () => {
-  const { deps, calls } = setup({ pr: { draft: true } });
-  assert.equal((await runGate("o/r", 1, deps)).outcome.conclusion, "neutral");
+  const { pr, deps, calls } = setup({ pr: { draft: true } });
+  assert.equal((await runGate("o/r", pr, deps)).outcome.conclusion, "neutral");
   assert.equal(calls.review, 0);
 });
 
 test("oversized diffs go to a human without calling the model", async () => {
-  const { deps, calls } = setup({ config: "max_diff_lines: 1\n" });
-  assert.equal((await runGate("o/r", 1, deps)).outcome.conclusion, "action_required");
-  assert.equal(calls.review, 0);
-});
-
-test("budget exhaustion goes to a human without calling the model", async () => {
-  const { deps, calls } = setup({ spent: 50 });
-  assert.equal((await runGate("o/r", 1, deps)).outcome.verdict, "needs_human");
+  const { pr, deps, calls } = setup({ config: "max_diff_lines: 1\n" });
+  assert.equal((await runGate("o/r", pr, deps)).outcome.conclusion, "action_required");
   assert.equal(calls.review, 0);
 });
 
 test("changing the gate config always needs a human", async () => {
-  const { deps } = setup({ changed: [{ filename: ".github/approve-gate.yml", additions: 1, deletions: 0 }] });
-  assert.equal((await runGate("o/r", 1, deps)).outcome.verdict, "needs_human");
+  const { pr, deps } = setup({ changed: [{ filename: ".github/approve-gate.yml", additions: 1, deletions: 0 }] });
+  assert.equal((await runGate("o/r", pr, deps)).outcome.verdict, "needs_human");
 });
 
 test("unknown extends falls back to standard with a warning", async () => {
-  const { deps } = setup({ config: "extends: nope\n" });
-  assert.match((await runGate("o/r", 1, deps)).outcome.summary, /nope/);
+  const { pr, deps } = setup({ config: "extends: nope\n" });
+  assert.match((await runGate("o/r", pr, deps)).outcome.summary, /nope/);
 });

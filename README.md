@@ -8,7 +8,7 @@ Claude で pull request の差分をレビューし、GitHub App 名義の check
 |---|---|---|
 | 承認 | `success` | 指摘なし、または `warning` の指摘だけ |
 | 修正が必要 | `failure` | `blocking` のルールに反している |
-| 人の確認が必要 | `action_required` | `human` のルールに反している、モデルが判断できない、gate の設定を変えている、差分が上限を超えている、今月の利用額が上限に達している |
+| 人の確認が必要 | `action_required` | `human` のルールに反している、モデルが判断できない、gate の設定を変えている、差分が上限を超えている、gate がエラーで止まった（API のクレジット切れを含む） |
 | — | `neutral` | draft（Ready for review でレビューする） |
 
 ルールの重さはモデルではなくルールの定義で決まる。モデルが返すのは「どのルールに反しているか」だけ。
@@ -46,10 +46,12 @@ EventBridge の Webhook Events → subscriber → SQS → この Lambda（`dist/
 | `GITHUB_APP_ID` | App の ID |
 | `GITHUB_APP_PRIVATE_KEY_PARAMETER` | App の秘密鍵を持つ SSM パラメーター名 |
 | `ANTHROPIC_API_KEY_PARAMETER` | Anthropic の API キーを持つ SSM パラメーター名 |
-| `BUDGET_TABLE` | 月ごとの利用額を数える DynamoDB テーブル（パーティションキー `month`、文字列） |
-| `MONTHLY_LIMIT_USD` | 月の上限額（既定 50） |
 | `REVIEW_EFFORT` | `low` / `medium` / `high`（既定 `medium`） |
 | `RULES_DIR` | 標準ルールの置き場（既定は作業ディレクトリの `rules`） |
+
+API の利用額の上限は Anthropic 側（前払いのクレジットと Console のワークスペースの上限）で決める。超えると API がエラーを返し、gate は人の確認にする。
+
+同じ PR への連続した push では、PR の最新でなくなったコミットはレビューしない。同じコミットに approve-gate の check run がすでにあればレビューしない（check run の Re-run は除く）。
 
 App の権限: Checks (write)、Pull requests (read)、Contents (read)。購読するイベント: Pull request、Check run。
 

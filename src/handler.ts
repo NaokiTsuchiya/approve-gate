@@ -1,10 +1,8 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { createAppAuth } from "@octokit/auth-app";
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { resolve } from "node:path";
-import { DynamoBudget } from "./budget.ts";
-import { CHECK_NAME, jobFromDelivery, type Job } from "./delivery.ts";
+import { CHECK_NAME, jobFromDelivery, skipReason, type Job } from "./delivery.ts";
 import { runGate } from "./gate.ts";
 import { GitHub } from "./github.ts";
 import { review } from "./review.ts";
@@ -38,38 +36,38 @@ function parameter(name: string): Promise<string> {
   return parameters.get(name)!;
 }
 
-const budget = new DynamoBudget(new DynamoDBClient({}), env("BUDGET_TABLE"));
+const appId = Number(env("GITHUB_APP_ID"));
 const rulesDir = resolve(process.env.RULES_DIR ?? "rules");
 const effort = (process.env.REVIEW_EFFORT ?? "medium") as "low" | "medium" | "high";
 
 async function installationToken(installationId: number): Promise<string> {
-  const auth = createAppAuth({ appId: env("GITHUB_APP_ID"), privateKey: await parameter(env("GITHUB_APP_PRIVATE_KEY_PARAMETER")) });
+  const auth = createAppAuth({ appId, privateKey: await parameter(env("GITHUB_APP_PRIVATE_KEY_PARAMETER")) });
   return (await auth({ type: "installation", installationId })).token;
 }
 
-async function process_(job: Job): Promise<void> {
+async function handle(job: Job): Promise<void> {
   const github = new GitHub(await installationToken(job.installationId), job.owner, job.repo);
-  const anthropic = new Anthropic({ apiKey: await parameter(env("ANTHROPIC_API_KEY_PARAMETER")) });
-
   const pr = await github.pull(job.number);
-  if (pr.state !== "open") return;
-  const checkId = await github.startCheck(CHECK_NAME, pr.head.sha);
+  const skip = skipReason(job, pr, await github.hasCheck(CHECK_NAME, job.headSha, appId));
+  if (skip) {
+    console.log(JSON.stringify({ job, skip }));
+    return;
+  }
 
+  const anthropic = new Anthropic({ apiKey: await parameter(env("ANTHROPIC_API_KEY_PARAMETER")) });
+  const checkId = await github.startCheck(CHECK_NAME, job.headSha);
   try {
-    const result = await runGate(`${job.owner}/${job.repo}`, job.number, {
-      pull: async () => pr,
+    const result = await runGate(`${job.owner}/${job.repo}`, pr, {
       files: () => github.files(job.number),
       fileAt: (path, ref) => github.fileAt(path, ref),
       standardRules: (set) => loadStandardRules(rulesDir, set),
       review: (rules, context) => review(anthropic, rules, context, effort),
-      budget,
-      monthlyLimitUsd: Number(process.env.MONTHLY_LIMIT_USD ?? "50"),
     });
     await github.finishCheck(checkId, result.outcome);
     console.log(JSON.stringify({ job, verdict: result.outcome.verdict, costUsd: result.costUsd }));
   } catch (error) {
-    await github.finishCheck(checkId, humanOutcome(`gate がエラーで止まった: ${(error as Error).message}`));
-    throw error;
+    console.error(JSON.stringify({ job, error: String(error) }));
+    await github.finishCheck(checkId, humanOutcome(`gate がエラーで止まった: ${(error as Error).message}\n\nやり直すときは check run の Re-run を使う。`));
   }
 }
 
@@ -78,7 +76,7 @@ export async function handler(event: SqsEvent): Promise<SqsBatchResponse> {
   for (const record of event.Records) {
     try {
       const job = jobFromDelivery(record.body);
-      if (job) await process_(job);
+      if (job) await handle(job);
     } catch (error) {
       console.error(JSON.stringify({ messageId: record.messageId, error: String(error) }));
       batchItemFailures.push({ itemIdentifier: record.messageId });

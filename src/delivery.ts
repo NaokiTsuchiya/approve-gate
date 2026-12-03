@@ -7,6 +7,8 @@ export interface Job {
   repo: string;
   number: number;
   installationId: number;
+  headSha: string;
+  rerun: boolean;
 }
 
 type Payload = Record<string, any>;
@@ -29,14 +31,24 @@ export function jobFromDelivery(body: string): Job | null {
 
   const isPullRequest = event ? event === "pull_request" : "pull_request" in payload && !("check_run" in payload);
   if (isPullRequest && PR_ACTIONS.has(payload.action)) {
-    return { owner, repo, number: payload.pull_request.number, installationId };
+    const { number, head } = payload.pull_request;
+    return { owner, repo, number, installationId, headSha: head.sha, rerun: false };
   }
 
   const isCheckRun = event ? event === "check_run" : "check_run" in payload;
   if (isCheckRun && payload.action === "rerequested" && payload.check_run?.name === CHECK_NAME) {
     const number = payload.check_run.pull_requests?.[0]?.number;
-    if (typeof number === "number") return { owner, repo, number, installationId };
+    if (typeof number === "number") return { owner, repo, number, installationId, headSha: payload.check_run.head_sha, rerun: true };
   }
 
+  return null;
+}
+
+export type Skip = "closed" | "superseded" | "already-reviewed";
+
+export function skipReason(job: Job, pr: { state: string; head: { sha: string } }, alreadyChecked: boolean): Skip | null {
+  if (pr.state !== "open") return "closed";
+  if (pr.head.sha !== job.headSha) return "superseded";
+  if (alreadyChecked && !job.rerun) return "already-reviewed";
   return null;
 }
