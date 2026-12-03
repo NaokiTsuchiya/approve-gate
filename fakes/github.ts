@@ -45,6 +45,14 @@ export interface FakeComment {
   performed_via_github_app: { id: number } | null;
 }
 
+export interface FakeRequest {
+  method: string;
+  path: string;
+  authorization: string | null;
+  accept: string | null;
+  body: unknown;
+}
+
 interface FakeRepo {
   pulls: Map<number, FakePullRequest>;
   files: Map<number, FakeFile[]>;
@@ -59,12 +67,13 @@ interface RouteContext {
   repo: FakeRepo;
   url: URL;
   body: unknown;
+  accept: string | null;
 }
 
 interface Route {
   method: string;
   pattern: RegExp;
-  handle: (match: RegExpExecArray, ctx: RouteContext) => Response;
+  handle: (match: readonly [string, string], ctx: RouteContext) => Response;
 }
 
 const json = (value: unknown, status = 200) =>
@@ -75,7 +84,7 @@ export class FakeGitHub {
   readonly appId: number;
   readonly checkRuns: FakeCheckRun[] = [];
   readonly issuedTokens: { installationId: number; token: string }[] = [];
-  readonly requests: { method: string; path: string; authorization: string | null }[] = [];
+  readonly requests: FakeRequest[] = [];
   private readonly repos = new Map<string, FakeRepo>();
   private nextId = 1000;
   private failures: { match: RegExp; status: number }[] = [];
@@ -128,17 +137,23 @@ export class FakeGitHub {
     const url = new URL(request.url);
     const path = url.pathname;
     const route_ = `${request.method} ${path}`;
+    const text = await request.text();
+    const body: unknown = text === "" ? undefined : JSON.parse(text);
     this.requests.push({
       method: request.method,
       path: `${path}${url.search}`,
       authorization: request.headers.get("authorization"),
+      accept: request.headers.get("accept"),
+      body,
     });
-    const failure = this.failures.findIndex((f) => f.match.test(route_));
-    if (failure >= 0) {
-      const [{ status }] = this.failures.splice(failure, 1);
-      return json({ message: "injected failure" }, status);
+    if (!request.headers.get("user-agent")) return json({ message: "missing user-agent" }, 403);
+    if (body !== undefined && request.headers.get("content-type") !== "application/json")
+      return json({ message: "unsupported media type" }, 415);
+    const failure = this.failures.find((f) => f.match.test(route_));
+    if (failure) {
+      this.failures.splice(this.failures.indexOf(failure), 1);
+      return json({ message: "injected failure" }, failure.status);
     }
-    const body = request.method === "GET" ? undefined : await request.json().catch(() => undefined);
 
     const token = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path);
     if (token && request.method === "POST") {
@@ -149,12 +164,20 @@ export class FakeGitHub {
 
     const scoped = /^\/repos\/([^/]+)\/([^/]+)(\/.*)$/.exec(path);
     if (!scoped) return notFound();
-    const [, owner, name, rest] = scoped;
-    const ctx: RouteContext = { owner, name, repo: this.repo(owner, name), url, body };
+    if (request.headers.get("x-github-api-version") !== "2022-11-28") return json({ message: "bad api version" }, 400);
+    const [, owner, name, rest] = scoped as unknown as [string, string, string, string];
+    const ctx: RouteContext = {
+      owner,
+      name,
+      repo: this.repo(owner, name),
+      url,
+      body,
+      accept: request.headers.get("accept"),
+    };
     for (const route of this.routes) {
       if (route.method !== request.method) continue;
       const match = route.pattern.exec(rest);
-      if (match) return route.handle(match, ctx);
+      if (match) return route.handle(match as unknown as [string, string], ctx);
     }
     return notFound();
   }
@@ -176,9 +199,12 @@ export class FakeGitHub {
     {
       method: "GET",
       pattern: /^\/contents\/(.+)$/,
-      handle: (m, { repo, url }) => {
+      handle: (m, { repo, url, accept }) => {
         const content = repo.contents.get(`${url.searchParams.get("ref")}:${decodeURIComponent(m[1])}`);
-        return content === undefined ? notFound() : new Response(content, { status: 200 });
+        if (content === undefined) return notFound();
+        return accept === "application/vnd.github.raw+json"
+          ? new Response(content, { status: 200 })
+          : json({ type: "file", encoding: "base64", content: Buffer.from(content).toString("base64") });
       },
     },
     {
@@ -199,6 +225,7 @@ export class FakeGitHub {
       pattern: /^\/check-runs$/,
       handle: (_, { body }) => {
         const input = body as { name: string; head_sha: string; status: FakeCheckRun["status"] };
+        if (!["queued", "in_progress", "completed"].includes(input.status)) return json({ message: "bad status" }, 422);
         const run: FakeCheckRun = {
           id: this.nextId++,
           name: input.name,
@@ -255,14 +282,16 @@ export class FakeGitHub {
     {
       method: "POST",
       pattern: /^\/issues\/(\d+)\/comments$/,
-      handle: (m, { owner, name, body }) =>
-        json(
+      handle: (m, { owner, name, body }) => {
+        if (typeof (body as { body?: unknown } | undefined)?.body !== "string") return json({ message: "body" }, 422);
+        return json(
           this.addComment(owner, name, Number(m[1]), {
             body: (body as { body: string }).body,
             performed_via_github_app: { id: this.appId },
           }),
           201,
-        ),
+        );
+      },
     },
     {
       method: "PATCH",

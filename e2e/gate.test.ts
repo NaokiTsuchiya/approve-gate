@@ -39,7 +39,7 @@ async function call(base: string, path: string, body?: unknown): Promise<Respons
   const response = await fetch(`${base}${path}`, {
     method: body === undefined ? "GET" : "POST",
     headers: { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? null : JSON.stringify(body),
   });
   assert.ok(response.ok, `${base}${path}: ${response.status}`);
   return response;
@@ -207,8 +207,10 @@ test("a clean review passes the check without a comment", async () => {
   await openPullRequest(1);
   assert.equal((await completedCheck(1)).conclusion, "success");
   const [created] = await githubRequests("POST", `${REPO_PATH}/check-runs`);
+  assert.ok(created);
   assert.equal((JSON.parse(created.body) as { name: string }).name, "approve-gate");
   const [review] = await githubRequests("POST", `${REPO_PATH}/pulls/1/reviews`);
+  assert.ok(review);
   assert.equal((JSON.parse(review.body) as { event: string }).event, "APPROVE");
   assert.deepEqual(await comments(1), []);
 });
@@ -227,6 +229,7 @@ test("a finding hands the PR to a human and comments on it", async () => {
   assert.equal(check.output?.annotations?.length, 1);
   assert.deepEqual(await githubRequests("POST", `${REPO_PATH}/pulls/2/reviews`), []);
   const [comment] = await comments(2);
+  assert.ok(comment);
   assert.match(comment, /<!-- approve-gate -->/);
   assert.match(comment, /API キーが書かれている/);
 });

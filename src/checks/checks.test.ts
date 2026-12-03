@@ -68,6 +68,7 @@ test("max-changed-lines reports once when the diff is over the limit", () => {
   const files = [{ filename: "a", additions: 3, deletions: 2 }];
   assert.equal(runChecks([rule("max-changed-lines", { max: 5 })], context(files)).length, 0);
   const [over] = runChecks([rule("max-changed-lines", { max: 4 })], context(files));
+  assert.ok(over);
   assert.equal(over.path, "");
   assert.match(over.message, /5 行/);
 });
@@ -83,4 +84,80 @@ test("parseCheck rejects unknown checkers and invalid params", () => {
   assert.throws(() => parseCheck("max-changed-lines", { max: -1 }), /max/);
   assert.throws(() => parseCheck("added-pattern", { patterns: ["("] }), /正規表現/);
   assert.throws(() => parseCheck(undefined, {}), /名前がない/);
+});
+
+test("parseCheck names the whole with when it is not an object", () => {
+  assert.throws(() => parseCheck("max-changed-lines", "ten"), /with: /);
+  assert.deepEqual(parseCheck("max-changed-lines", { max: 3 }), { name: "max-changed-lines", params: { max: 3 } });
+});
+
+test("a rule whose checker is gone fails instead of being skipped", () => {
+  const ghost: Rule = {
+    id: "g",
+    title: "g",
+    severity: "human",
+    locked: false,
+    body: "",
+    source: "standard",
+    check: { name: "removed-checker", params: {} },
+  };
+  assert.throws(() => runChecks([ghost], context([])), /rules\.g: removed-checker/);
+});
+
+test("addedLines reads hunk headers with and without counts, and only at the start of a line", () => {
+  const patch = ["@@ -1 +1 @@", "+a", "@@ -10,12 +20,13 @@", "+b", "+@@ -1 +90 @@", "+c"].join("\n");
+  assert.deepEqual(addedLines(patch), [
+    { line: 1, text: "a" },
+    { line: 20, text: "b" },
+    { line: 21, text: "@@ -1 +90 @@" },
+    { line: 22, text: "c" },
+  ]);
+});
+
+test("a file or line needs to match only one of the globs or patterns", () => {
+  const files: ChangedFile[] = [
+    { filename: "src/a.ts", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+secret here" },
+    { filename: "docs/b.md", additions: 1, deletions: 0 },
+  ];
+  const pattern = runChecks(
+    [rule("added-pattern", { patterns: ["secret", "password"], paths: ["src/**", "lib/**"] })],
+    context(files),
+  );
+  assert.deepEqual(pattern, [
+    {
+      rule_id: "added-pattern",
+      path: "src/a.ts",
+      line: 1,
+      message: "禁止しているパターンを追加している",
+      source: "check",
+    },
+  ]);
+  const changed = runChecks([rule("changed-paths", { paths: ["docs/**", "lib/**"] })], context(files));
+  assert.deepEqual(
+    changed.map((f) => f.path),
+    ["docs/b.md"],
+  );
+  const custom = runChecks([rule("added-pattern", { patterns: ["secret"], message: "鍵" })], context(files));
+  assert.equal(custom[0]?.message, "鍵");
+});
+
+test("parseCheck explains what is wrong", () => {
+  assert.throws(
+    () => parseCheck("nope", {}),
+    (error: Error) =>
+      error.message === "check: nope というチェッカーはない（changed-paths, added-pattern, max-changed-lines）",
+  );
+  assert.throws(
+    () => parseCheck("changed-paths", { paths: [] }),
+    (error: Error) => error.message.startsWith("check: changed-paths の with が不正（paths: "),
+  );
+  assert.throws(
+    () => parseCheck("max-changed-lines", 5),
+    (error: Error) => /^check: max-changed-lines の with が不正（with: .+）$/.test(error.message),
+  );
+  assert.throws(
+    () => parseCheck("added-pattern", { patterns: [], paths: [""] }),
+    (error: Error) => /（patterns: .+; paths\.0: .+）$/.test(error.message),
+  );
+  assert.deepEqual(parseCheck("changed-paths", { paths: ["a", "b"] }).params, { paths: ["a", "b"] });
 });

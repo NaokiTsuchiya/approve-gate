@@ -52,12 +52,12 @@ export function changedLines(files: ChangedFile[]): number {
   return files.reduce((sum, file) => sum + file.additions + file.deletions, 0);
 }
 
-export function humanOutcome(reason: string, notes: string[] = []): Outcome {
+export function humanOutcome(reason: string): Outcome {
   return {
     verdict: "needs_human",
     conclusion: "action_required",
     title: TITLE.needs_human,
-    summary: [reason, ...notes.map((n) => `- ${n}`)].join("\n"),
+    summary: reason,
     annotations: [],
   };
 }
@@ -96,7 +96,7 @@ export function decide(input: {
       .filter((f) => f.path !== "")
       .map((f) => {
         const severity = severityOf(f);
-        const line = f.line && f.line > 0 ? f.line : 1;
+        const line = Math.max(1, Number(f.line));
         return {
           path: f.path,
           start_line: line,

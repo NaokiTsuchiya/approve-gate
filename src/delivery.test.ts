@@ -68,3 +68,73 @@ test("skipReason drops closed PRs, superseded heads and duplicate deliveries", (
 test("an explicit re-run reviews again even if a check exists", () => {
   assert.equal(skipReason({ ...job, rerun: true }, { state: "open", head: { sha: "new" } }, true), null);
 });
+
+test("a pull_request delivery without an action is ignored", () => {
+  assert.equal(jobFromDelivery(JSON.stringify({ ...common, pull_request: pullRequest(1) })), null);
+});
+
+test("a check_run event without a check_run body is ignored", () => {
+  const body = JSON.stringify({
+    Data: { ...common, action: "rerequested" },
+    Metadata: { "x-github-event": "check_run" },
+  });
+  assert.equal(jobFromDelivery(body), null);
+});
+
+test("the event header decides how the payload is read", () => {
+  const pr = { ...common, action: "ready_for_review", pull_request: pullRequest(5) };
+  const wrap = (event: unknown) => JSON.stringify({ Data: pr, Metadata: { "x-github-event": event } });
+  assert.equal(jobFromDelivery(wrap("pull_request"))?.number, 5);
+  assert.equal(jobFromDelivery(wrap("check_run")), null);
+  assert.equal(jobFromDelivery(wrap("push")), null);
+  assert.equal(jobFromDelivery(JSON.stringify({ Data: pr, Metadata: "pull_request" }))?.number, 5);
+  assert.equal(jobFromDelivery(JSON.stringify({ Data: pr }))?.number, 5);
+});
+
+test("without a header, a payload with a check_run is a check_run event", () => {
+  const both = {
+    ...common,
+    action: "rerequested",
+    pull_request: pullRequest(1),
+    check_run: { name: "approve-gate", head_sha: "abc", pull_requests: [{ number: 2 }, { number: 3 }] },
+  };
+  assert.deepEqual(jobFromDelivery(JSON.stringify(both)), {
+    owner: "o",
+    repo: "infra",
+    number: 2,
+    installationId: 7,
+    headSha: "abc",
+    rerun: true,
+  });
+  assert.equal(jobFromDelivery(JSON.stringify({ ...both, action: "opened" })), null);
+});
+
+test("deliveries missing the installation, owner, repository or PR number are ignored", () => {
+  const pr = { action: "opened", pull_request: pullRequest(1) };
+  const repository = common.repository;
+  for (const payload of [
+    { ...pr, repository },
+    { ...pr, repository, installation: { id: "7" } },
+    { ...pr, installation: { id: 7 } },
+    { ...pr, installation: { id: 7 }, repository: { name: "r" } },
+    { ...pr, installation: { id: 7 }, repository: { owner: { login: "o" } } },
+    { ...common, action: "opened", pull_request: { number: "1", head: { sha: "s" } } },
+    { ...common, action: "opened", pull_request: { number: 1 } },
+    { ...common, action: "rerequested", check_run: { name: "approve-gate", head_sha: "s", pull_requests: [] } },
+    { ...common, action: "rerequested", check_run: { name: "approve-gate", pull_requests: [{ number: 1 }] } },
+    {
+      ...common,
+      action: "requested",
+      check_run: { name: "approve-gate", head_sha: "s", pull_requests: [{ number: 1 }] },
+    },
+  ]) {
+    assert.equal(jobFromDelivery(JSON.stringify(payload)), null, JSON.stringify(payload));
+  }
+});
+
+test("payloads that are not objects are ignored", () => {
+  for (const body of ["null", "1", '"x"', "[]", '{"Data": null}', '{"Data": "[]"}', "{}"]) {
+    assert.equal(jobFromDelivery(body), null, body);
+  }
+  assert.throws(() => jobFromDelivery("{"), SyntaxError);
+});

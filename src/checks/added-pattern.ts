@@ -2,17 +2,16 @@ import { matchesGlob } from "node:path";
 import { z } from "zod";
 import { addedLines, defineChecker } from "./checker.ts";
 
-const regex = z.string().refine(
-  (source) => {
-    try {
-      new RegExp(source);
-      return true;
-    } catch {
-      return false;
-    }
-  },
-  { message: "正規表現として読めない" },
-);
+function isRegExp(source: string): boolean {
+  try {
+    new RegExp(source);
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+const regex = z.string().refine(isRegExp, { message: "正規表現として読めない" });
 
 export const addedPattern = defineChecker({
   name: "added-pattern",

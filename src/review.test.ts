@@ -6,11 +6,13 @@ import { withFakes } from "../fakes/msw.ts";
 import { buildSystemPrompt, buildUserPrompt, costUsd, type PullRequestContext, review } from "./review.ts";
 import type { Rule } from "./rules.ts";
 
-test("system prompt lists every rule with its id and severity", () => {
+test("system prompt lists every rule with its id and severity", (t) => {
   const prompt = buildSystemPrompt([
     { id: "r1", title: "T", severity: "human", locked: false, body: "B", source: "standard" },
+    { id: "r2", title: "U", severity: "warning", locked: true, body: "C", source: "repository" },
   ]);
-  assert.match(prompt, /<rule id="r1" severity="human">\n# T\nB\n<\/rule>/);
+  assert.match(prompt, /<rule id="r1" severity="human">\n# T\nB\n<\/rule>\n\n<rule id="r2"/);
+  t.assert.snapshot(prompt);
 });
 
 test("user prompt marks renames and missing patches", () => {
@@ -24,6 +26,43 @@ test("user prompt marks renames and missing patches", () => {
     files: [{ filename: "b.ts", previous_filename: "a.ts", additions: 0, deletions: 0 }],
   });
   assert.match(prompt, /# a\.ts -> b\.ts\n\(差分なし、またはバイナリ\)/);
+});
+
+test("user prompt wraps the PR and each file in tags", (t) => {
+  t.assert.snapshot(
+    buildUserPrompt({
+      repository: "o/r",
+      number: 7,
+      title: "タイトル",
+      body: "本文",
+      author: "a",
+      baseRef: "main",
+      files: [
+        { filename: "a.ts", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+x" },
+        { filename: "b.ts", additions: 0, deletions: 1, patch: "@@ -1 +0,0 @@\n-y" },
+      ],
+    }),
+  );
+});
+
+test("cost prices each kind of token", () => {
+  const usage = {
+    input_tokens: 1_000_000,
+    output_tokens: 1_000_000,
+    cache_creation_input_tokens: 1_000_000,
+    cache_read_input_tokens: 1_000_000,
+  } as never;
+  assert.equal(costUsd(usage), 4 + 20 + 5 + 0.2);
+});
+
+test("cost treats missing cache counts as zero", () => {
+  const usage = {
+    input_tokens: 1_000_000,
+    output_tokens: 0,
+    cache_creation_input_tokens: null,
+    cache_read_input_tokens: null,
+  } as never;
+  assert.equal(costUsd(usage), 4);
 });
 
 test("cost counts cache reads and writes separately", () => {
@@ -54,11 +93,14 @@ test("review sends the rules as a cached system prompt and asks for structured o
     assert.deepEqual(result.findings, []);
     assert.equal(result.costUsd, 0.18);
     const [request] = anthropic.requests;
+    assert.ok(request);
     assert.equal(request.model, "claude-opus-5-5");
     assert.deepEqual(request.output_config?.effort, "medium");
     assert.equal(request.output_config?.format?.type, "json_schema");
-    assert.ok(Array.isArray(request.system));
-    assert.deepEqual((request.system as { cache_control?: unknown }[])[0].cache_control, { type: "ephemeral" });
+    assert.deepEqual(request.system, [
+      { type: "text", text: buildSystemPrompt(rules), cache_control: { type: "ephemeral" } },
+    ]);
+    assert.deepEqual(request.messages, [{ role: "user", content: buildUserPrompt(context) }]);
   }));
 
 test("review returns the findings the model reports", () =>
@@ -75,19 +117,55 @@ test("review returns the findings the model reports", () =>
     assert.deepEqual(result.findings, [{ rule_id: "r1", path: "a.ts", line: 1, message: "m" }]);
   }));
 
-for (const [name, scenario] of [
-  ["a refusal", { kind: "stop", stopReason: "refusal", text: "" }],
-  ["a response cut off by max_tokens", { kind: "stop", stopReason: "max_tokens", text: '{"summary": "' }],
-  ["a response that is not the requested JSON", { kind: "review", review: { summary: 1 } as never }],
+for (const [name, scenario, reason] of [
+  [
+    "a refusal",
+    { kind: "stop", stopReason: "refusal", text: "" },
+    "モデルの応答が途中で終わった（stop_reason: refusal）",
+  ],
+  [
+    "a response cut off by max_tokens",
+    { kind: "stop", stopReason: "max_tokens", text: '{"summary": "' },
+    "モデルの応答が途中で終わった（stop_reason: max_tokens）",
+  ],
+  [
+    "a response that is not JSON",
+    { kind: "stop", stopReason: "end_turn", text: "LGTM" },
+    "モデルの応答が JSON として読めない",
+  ],
+  [
+    "a response that is not the requested JSON",
+    { kind: "review", review: { summary: 1 } as never },
+    "モデルの応答が判定の形になっていない",
+  ],
 ] as const) {
   test(`${name} needs a human`, () =>
     withFakes(async ({ anthropic }) => {
       anthropic.enqueue(scenario as Scenario);
       const result = await review(client(), rules, context, "medium");
-      assert.ok(result.needsHumanReason);
-      assert.deepEqual(result.findings, []);
+      assert.deepEqual(result, {
+        summary: "モデルが判定を返さなかった。",
+        findings: [],
+        needsHumanReason: reason,
+        costUsd: 0.18,
+      });
     }));
 }
+
+test("only text blocks are read as the verdict", () =>
+  withFakes(async ({ anthropic }) => {
+    anthropic.enqueue({
+      kind: "content",
+      content: [
+        { type: "thinking", thinking: "{", signature: "sig", text: "{" } as never,
+        { type: "text", text: '{"summary":"ok","findings":[],', citations: null },
+        { type: "text", text: '"needs_human_reason":"why"}', citations: null },
+      ],
+    });
+    const result = await review(client(), rules, context, "low");
+    assert.equal(result.summary, "ok");
+    assert.equal(result.needsHumanReason, "why");
+  }));
 
 test("API errors are raised for the caller to handle", () =>
   withFakes(async ({ anthropic }) => {

@@ -9,6 +9,7 @@ export function loadStandardRules(rulesDir: string, set: string): Rule[] | null 
   const dir = join(rulesDir, set);
   let names: string[];
   try {
+    // Stryker disable next-line MethodExpression: Node の readdir（libuv の scandir）が名前順で返すため sort を外しても結果が同じ。順序を libuv に頼らないために残す
     names = readdirSync(dir)
       .filter((name) => name.endsWith(".md"))
       .sort();
@@ -16,7 +17,7 @@ export function loadStandardRules(rulesDir: string, set: string): Rule[] | null 
     return null;
   }
   return names.map((name) => ({
-    ...parseRuleFile(readFileSync(join(dir, name), "utf8")),
+    ...parseRuleFile(new TextDecoder().decode(readFileSync(join(dir, name)))),
     source: "standard" as const,
   }));
 }

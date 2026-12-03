@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Rule } from "./rules.ts";
-import { COMMENT_MARKER, changedLines, commentBody, decide, type Finding, shouldComment } from "./verdict.ts";
+import {
+  COMMENT_MARKER,
+  changedLines,
+  commentBody,
+  decide,
+  type Finding,
+  GATE_CONFIG_PATH,
+  humanOutcome,
+  shouldComment,
+} from "./verdict.ts";
 
 const rules: Rule[] = [
   { id: "ask", title: "Ask", severity: "human", locked: false, body: "", source: "standard" },
@@ -17,7 +26,7 @@ test("no findings approves", () => {
 test("warning findings still approve but are annotated", () => {
   const outcome = decide({ ...base, findings: [finding("note")] });
   assert.equal(outcome.verdict, "approve");
-  assert.equal(outcome.annotations[0].annotation_level, "notice");
+  assert.equal(outcome.annotations[0]?.annotation_level, "notice");
 });
 
 test("human-severity findings and model doubts need a human", () => {
@@ -70,4 +79,76 @@ test("comments only when there is something to say, then keeps the comment up to
   assert.ok(body.startsWith(COMMENT_MARKER));
   assert.match(body, /abc123/);
   assert.match(body, /人に委ねる/);
+});
+
+test("decide builds the whole outcome: sections, annotation levels, titles and lines", () => {
+  const outcome = decide({
+    ...base,
+    summary: "要約",
+    humanReason: "意図が分からない",
+    ruleWarnings: ["disable: x は標準ルールにない"],
+    findings: [
+      { rule_id: "ask", path: "a.tf", line: 5, message: "m1", source: "model" },
+      { rule_id: "note", path: "b.tf", line: null, message: "m2" },
+      { rule_id: "made-up", path: "c.tf", line: 0, message: "m3" },
+      { rule_id: "note", path: "d.tf", line: -2, message: "m4" },
+      { rule_id: "ask", path: "", line: 7, message: "m5", source: "check" },
+    ],
+  });
+  assert.deepEqual(outcome, {
+    verdict: "needs_human",
+    conclusion: "action_required",
+    title: "人に委ねる",
+    summary: [
+      "要約",
+      "",
+      "### 人に委ねる理由",
+      "- 意図が分からない",
+      "- `ask` a.tf:5: m1",
+      "- `ask`: m5（機械のチェック）",
+      "",
+      "### 参考",
+      "- `note` b.tf: m2",
+      "- `made-up` c.tf: m3",
+      "- `note` d.tf:-2: m4",
+      "",
+      "### ルール設定の警告",
+      "- disable: x は標準ルールにない",
+    ].join("\n"),
+    annotations: [
+      { path: "a.tf", start_line: 5, end_line: 5, annotation_level: "warning", title: "Ask", message: "m1" },
+      { path: "b.tf", start_line: 1, end_line: 1, annotation_level: "notice", title: "Note", message: "m2" },
+      { path: "c.tf", start_line: 1, end_line: 1, annotation_level: "notice", title: "made-up", message: "m3" },
+      { path: "d.tf", start_line: 1, end_line: 1, annotation_level: "notice", title: "Note", message: "m4" },
+    ],
+  });
+});
+
+test("a clean decision is approved with only the summary", () => {
+  assert.deepEqual(decide({ ...base, findings: [] }), {
+    verdict: "approve",
+    conclusion: "success",
+    title: "承認",
+    summary: "ok",
+    annotations: [],
+  });
+});
+
+test("humanOutcome hands the PR to a human with the reason as the summary", () => {
+  assert.deepEqual(humanOutcome("止まった"), {
+    verdict: "needs_human",
+    conclusion: "action_required",
+    title: "人に委ねる",
+    summary: "止まった",
+    annotations: [],
+  });
+});
+
+test("the comment is the marker, the verdict, the commit and the summary", () => {
+  assert.equal(COMMENT_MARKER, "<!-- approve-gate -->");
+  assert.equal(GATE_CONFIG_PATH, ".github/approve-gate.yml");
+  assert.equal(
+    commentBody(humanOutcome("理由"), "abc"),
+    "<!-- approve-gate -->\n## approve-gate: 人に委ねる\n\n対象のコミット: abc\n\n理由",
+  );
 });

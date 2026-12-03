@@ -7,7 +7,8 @@
     "node": ">=26"
   },
   "scripts": {
-    "test": "node --test 'src/**/*.test.ts'",
+    "test": "node --test --experimental-test-coverage --test-coverage-include='src/**/*.ts' --test-coverage-exclude='src/**/*.test.ts' --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 'src/**/*.test.ts'",
+    "test:mutation": "stryker run",
     "e2e": "node --test 'e2e/**/*.test.ts'",
     "e2e:up": "docker compose -f e2e/compose.yaml up -d --wait --build",
     "e2e:down": "docker compose -f e2e/compose.yaml down",
@@ -29,8 +30,10 @@
     "@aws-sdk/client-sqs": "^3.1178.0",
     "@biomejs/biome": "^2.6.9",
     "@octokit/openapi-types": "^29.0.1",
+    "@stryker-mutator/core": "^10.1.1",
     "@types/node": "^26.6.10",
     "esbuild": "^0.28.2",
+    "fast-check": "^4.11.0",
     "msw": "^3.0.8",
     "typescript": "^7.0.2"
   }
