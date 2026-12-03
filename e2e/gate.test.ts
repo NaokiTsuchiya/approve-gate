@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { before, test } from "node:test";
 import {
@@ -28,7 +29,7 @@ const INSTALLATION_ID = 7;
 const aws = {
   endpoint: AWS_ENDPOINT,
   region: "us-east-1",
-  credentials: { accessKeyId: "test", secretAccessKey: "test" },
+  ...(process.env.AWS_SHARED_CREDENTIALS_FILE ? {} : { credentials: { accessKeyId: "test", secretAccessKey: "test" } }),
 };
 const lambda = new LambdaClient(aws);
 const sqs = new SQSClient(aws);
@@ -57,7 +58,9 @@ async function deploy(): Promise<void> {
     await ssm.send(new PutParameterCommand({ Name, Value, Type: "SecureString", Overwrite: true }));
   }
 
-  queueUrl = (await sqs.send(new CreateQueueCommand({ QueueName: "approve-gate" }))).QueueUrl ?? "";
+  queueUrl =
+    (await sqs.send(new CreateQueueCommand({ QueueName: "approve-gate", Attributes: { VisibilityTimeout: "360" } })))
+      .QueueUrl ?? "";
   const queueArn = (await sqs.send(new GetQueueAttributesCommand({ QueueUrl: queueUrl, AttributeNames: ["QueueArn"] })))
     .Attributes?.QueueArn;
 
@@ -65,10 +68,12 @@ async function deploy(): Promise<void> {
   await lambda.send(
     new CreateFunctionCommand({
       FunctionName: FUNCTION,
-      Runtime: "nodejs24.x",
+      Runtime: (process.env.E2E_RUNTIME ?? "nodejs24.x") as "nodejs24.x",
       Handler: "handler.handler",
       Role: "arn:aws:iam::000000000000:role/approve-gate",
-      Code: { S3Bucket: "hot-reload", S3Key: resolve("dist") },
+      Code: process.env.E2E_CODE_ZIP
+        ? { ZipFile: readFileSync(process.env.E2E_CODE_ZIP) }
+        : { S3Bucket: "hot-reload", S3Key: resolve("dist") },
       Timeout: 60,
       Environment: {
         Variables: {
