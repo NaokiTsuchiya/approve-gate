@@ -1,6 +1,27 @@
+import { z } from "zod";
+
 export const CHECK_NAME = "approve-gate";
 
-const PR_ACTIONS = new Set(["opened", "synchronize", "reopened", "ready_for_review"]);
+const Installation = z.object({ id: z.number().int() });
+const Repository = z.object({ name: z.string(), owner: z.object({ login: z.string() }) });
+
+const PullRequestDelivery = z.object({
+  action: z.enum(["opened", "synchronize", "reopened", "ready_for_review"]),
+  installation: Installation,
+  repository: Repository,
+  pull_request: z.object({ number: z.number().int(), head: z.object({ sha: z.string() }) }),
+});
+
+const CheckRunDelivery = z.object({
+  action: z.literal("rerequested"),
+  installation: Installation,
+  repository: Repository,
+  check_run: z.object({
+    name: z.literal(CHECK_NAME),
+    head_sha: z.string(),
+    pull_requests: z.tuple([z.object({ number: z.number().int() })], z.unknown()),
+  }),
+});
 
 export interface Job {
   owner: string;
@@ -11,49 +32,53 @@ export interface Job {
   rerun: boolean;
 }
 
-interface Payload {
-  action?: string;
-  installation?: { id?: unknown };
-  repository?: { name?: unknown; owner?: { login?: unknown } };
-  pull_request?: { number: number; head: { sha: string } };
-  check_run?: { name?: string; head_sha: string; pull_requests?: { number?: unknown }[] };
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function unwrap(body: string): { event: unknown; payload: unknown } {
+  const parsed: unknown = JSON.parse(body);
+  if (!isObject(parsed) || !("Data" in parsed)) return { event: undefined, payload: parsed };
+  const data = typeof parsed.Data === "string" ? JSON.parse(parsed.Data) : parsed.Data;
+  return { event: isObject(parsed.Metadata) ? parsed.Metadata["x-github-event"] : undefined, payload: data };
 }
 
-interface Envelope {
-  Data?: unknown;
-  Metadata?: Record<string, string | undefined>;
-}
-
-function unwrap(body: string): { event: string | undefined; payload: Payload } {
-  const parsed = JSON.parse(body) as Envelope & Payload;
-  if (parsed && "Data" in parsed) {
-    const data = typeof parsed.Data === "string" ? JSON.parse(parsed.Data) : parsed.Data;
-    return { event: parsed.Metadata?.["x-github-event"], payload: data as Payload };
-  }
-  return { event: undefined, payload: parsed };
+function eventOf(event: unknown, payload: unknown): unknown {
+  if (event !== undefined || !isObject(payload)) return event;
+  return "check_run" in payload ? "check_run" : "pull_request";
 }
 
 export function jobFromDelivery(body: string): Job | null {
   const { event, payload } = unwrap(body);
-  const installationId = payload.installation?.id;
-  const owner = payload.repository?.owner?.login;
-  const repo = payload.repository?.name;
-  if (typeof installationId !== "number" || typeof owner !== "string" || typeof repo !== "string") return null;
-
-  const isPullRequest = event ? event === "pull_request" : "pull_request" in payload && !("check_run" in payload);
-  if (isPullRequest && payload.pull_request && PR_ACTIONS.has(payload.action ?? "")) {
-    const { number, head } = payload.pull_request;
-    return { owner, repo, number, installationId, headSha: head.sha, rerun: false };
+  switch (eventOf(event, payload)) {
+    case "pull_request": {
+      const parsed = PullRequestDelivery.safeParse(payload);
+      if (!parsed.success) return null;
+      const { installation, repository, pull_request } = parsed.data;
+      return {
+        owner: repository.owner.login,
+        repo: repository.name,
+        number: pull_request.number,
+        installationId: installation.id,
+        headSha: pull_request.head.sha,
+        rerun: false,
+      };
+    }
+    case "check_run": {
+      const parsed = CheckRunDelivery.safeParse(payload);
+      if (!parsed.success) return null;
+      const { installation, repository, check_run } = parsed.data;
+      return {
+        owner: repository.owner.login,
+        repo: repository.name,
+        number: check_run.pull_requests[0].number,
+        installationId: installation.id,
+        headSha: check_run.head_sha,
+        rerun: true,
+      };
+    }
+    default:
+      return null;
   }
-
-  const isCheckRun = event ? event === "check_run" : "check_run" in payload;
-  if (isCheckRun && payload.action === "rerequested" && payload.check_run?.name === CHECK_NAME) {
-    const number = payload.check_run.pull_requests?.[0]?.number;
-    if (typeof number === "number")
-      return { owner, repo, number, installationId, headSha: payload.check_run.head_sha, rerun: true };
-  }
-
-  return null;
 }
 
 export type Skip = "closed" | "superseded" | "already-reviewed";

@@ -96,7 +96,7 @@ export function decide(input: {
       .filter((f) => f.path !== "")
       .map((f) => {
         const severity = severityOf(f);
-        const line = f.line && f.line > 0 ? f.line : 1;
+        const line = Math.max(1, Number(f.line));
         return {
           path: f.path,
           start_line: line,

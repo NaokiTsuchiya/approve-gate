@@ -32,7 +32,7 @@ export function createHandler(
   const parsed = Config.safeParse(env);
   if (!parsed.success) {
     throw new Error(
-      `invalid environment: ${parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}`,
+      `invalid environment: ${parsed.error.issues.map((i) => `${String(i.path)} ${i.message}`).join("; ")}`,
     );
   }
   const config = parsed.data;

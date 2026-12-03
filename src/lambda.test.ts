@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { GetParameterCommand } from "@aws-sdk/client-ssm";
-import { withFakes } from "../fakes/msw.ts";
+import { GHES_API_URL, withFakes } from "../fakes/msw.ts";
 import { createHandler, type ParameterStore } from "./lambda.ts";
 
 const { privateKey } = generateKeyPairSync("rsa", {
@@ -121,4 +124,42 @@ test("logs go to stdout as JSON by default", (t) => {
     assert.deepEqual(result, { batchItemFailures: [{ itemIdentifier: "m" }] });
     assert.equal((JSON.parse(String(lines[0])) as { messageId: string }).messageId, "m");
   });
+});
+
+test("the GitHub API URL, the rules directory and the default effort come from the environment", (t) =>
+  withFakes(async ({ github, anthropic, ghesPaths }) => {
+    const dir = mkdtempSync(join(tmpdir(), "rules-"));
+    t.after(() => rmSync(dir, { recursive: true }));
+    mkdirSync(join(dir, "standard"));
+    writeFileSync(join(dir, "standard", "only.md"), "---\nid: only\nseverity: human\n---\n唯一のルール\n");
+    addPullRequest(github);
+    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const handler = createHandler({ ...env, GITHUB_API_URL: GHES_API_URL, RULES_DIR: dir }, ssm, () => {});
+    assert.deepEqual(await handler({ Records: [delivery("m1")] }), { batchItemFailures: [] });
+    assert.equal(ghesPaths.length, github.requests.length);
+    assert.equal(ghesPaths[0], "/app/installations/7/access_tokens");
+    const [request] = anthropic.requests;
+    assert.equal(request?.output_config?.effort, "medium");
+    assert.match(JSON.stringify(request?.system), /<rule id=\\"only\\" severity=\\"human\\">/);
+    assert.doesNotMatch(JSON.stringify(request?.system), /no-secrets/);
+  }));
+
+test("a missing SSM parameter is an error", () =>
+  withFakes(async ({ github }) => {
+    addPullRequest(github);
+    const logs: Record<string, unknown>[] = [];
+    const ssm: ParameterStore = { send: async () => ({}) };
+    const handler = createHandler(env, ssm, (entry) => logs.push(entry));
+    assert.deepEqual(await handler({ Records: [delivery("m1")] }), { batchItemFailures: [{ itemIdentifier: "m1" }] });
+    assert.match(String(logs[0]?.error), /SSM parameter \/gate\/key is empty/);
+  }));
+
+test("every effort level is accepted, and environment errors are listed together", () => {
+  const { ssm } = store({});
+  for (const effort of ["low", "medium", "high"]) createHandler({ ...env, REVIEW_EFFORT: effort }, ssm);
+  assert.throws(
+    () => createHandler({ ...env, GITHUB_APP_ID: "0", REVIEW_EFFORT: "max" }, ssm),
+    (error: Error) => /^invalid environment: GITHUB_APP_ID .+; REVIEW_EFFORT .+$/.test(error.message),
+  );
+  assert.throws(() => createHandler({ ...env, RULES_DIR: "" }, ssm), /RULES_DIR/);
 });

@@ -61,7 +61,7 @@ test("locked rules cannot be disabled or overridden", () => {
   const { config } = parseRepoConfig("disable: [a]\noverride:\n  a: { severity: warning }\n");
   const { rules, warnings } = mergeRules([rule("a", { locked: true })], config);
   assert.equal(rules[0]?.severity, "human");
-  assert.equal(warnings.length, 2);
+  assert.deepEqual(warnings, ["disable: a は locked なので無効化できない", "override: a は locked なので変えられない"]);
 });
 
 test("repo rules cannot shadow standard ids", () => {
@@ -120,7 +120,14 @@ test("parseRuleFile requires front matter and an id", () => {
   assert.throws(() => parseRuleFile("no front matter"), /front matter/);
   assert.throws(() => parseRuleFile("---\n\n---\nbody"), /no id/);
   assert.throws(() => parseRuleFile('---\nid: ""\nseverity: human\n---\n'), /no id/);
-  assert.equal(parseRuleFile("---\nid: x\ntitle: X\nseverity: warning\n---\n").title, "X");
+  assert.throws(() => parseRuleFile("---\nid: x\nseverity: fatal\n---\n"), /^Error: rule x has an invalid severity$/);
+  assert.deepEqual(parseRuleFile("---\nid: x\ntitle: X\nseverity: warning\nlocked: yes\n---\n  body  \n"), {
+    id: "x",
+    title: "X",
+    severity: "warning",
+    locked: false,
+    body: "body",
+  });
 });
 
 test("an empty repo config is the default config", () => {
@@ -135,12 +142,13 @@ test("unreadable repo rules are dropped with a warning", () => {
   const { config, warnings } = parseRepoConfig(`
 rules:
   - not-an-object
+  - null
   - { severity: human, description: no id }
   - { id: a, severity: human }
   - { id: b, severity: fatal, description: x }
   - { id: c, title: C, severity: warning, check: max-changed-lines, with: { max: 1 } }
 `);
-  assert.equal(warnings.length, 4);
+  assert.equal(warnings.length, 5);
   assert.ok(warnings.every((w) => w.startsWith("rules の項目を読めない")));
   assert.deepEqual(config.rules, [
     {
@@ -162,8 +170,9 @@ override:
   b: {}
   c: null
   d: { with: { max: 2 } }
+  e: { severity: warning }
 `);
-  assert.deepEqual(config.override, { d: { with: { max: 2 } } });
+  assert.deepEqual(config.override, { d: { with: { max: 2 } }, e: { severity: "warning" } });
   assert.deepEqual(warnings, [
     "override.a の severity が不正",
     "override.b に severity も with もない",
@@ -173,9 +182,11 @@ override:
 
 test("override.with replaces params that are not objects", () => {
   const listed = rule("p", { check: { name: "changed-paths", params: { paths: ["a"] } } });
-  const { config } = parseRepoConfig("override:\n  p:\n    with: [1]\n");
-  const merged = mergeRules([listed], config);
-  assert.match(String(merged.warnings[0]), /override\.p/);
+  for (const patch of ["[1]", "x"]) {
+    const { config } = parseRepoConfig(`override:\n  p:\n    with: ${patch}\n`);
+    const merged = mergeRules([listed], config);
+    assert.match(String(merged.warnings[0]), /override\.p/, patch);
+  }
 });
 
 test("disable and override of unknown rules warn", () => {
@@ -185,4 +196,45 @@ test("disable and override of unknown rules warn", () => {
     "disable: x は標準ルールにない",
     "override: y は有効なルールにない",
   ]);
+});
+
+test("repository rules default their title to the id and trim the description", () => {
+  const { config } = parseRepoConfig("rules:\n  - { id: r, severity: human, description: '  見る  ' }\n");
+  assert.deepEqual(config.rules, [
+    { id: "r", title: "r", severity: "human", locked: false, body: "見る", source: "repository" },
+  ]);
+});
+
+test("an override that is not a map is ignored", () => {
+  for (const text of ["override: abc\n", "override:\n", "override: 0\n"]) {
+    assert.deepEqual(parseRepoConfig(text), {
+      config: { extends: "standard", rules: [], override: {}, disable: [] },
+      warnings: [],
+    });
+  }
+});
+
+test("override.with keeps the params it does not name, and severity stays without one", () => {
+  const listed = rule("p", { check: { name: "changed-paths", params: { paths: ["a"], message: "m" } } });
+  const { config } = parseRepoConfig("override:\n  p:\n    with: { paths: [b] }\n");
+  const merged = mergeRules([listed], config);
+  assert.deepEqual(merged.rules[0], {
+    ...listed,
+    check: { name: "changed-paths", params: { paths: ["b"], message: "m" } },
+  });
+  assert.deepEqual(merged.warnings, []);
+});
+
+test("override.with: null replaces the params and is rejected", () => {
+  const listed = rule("p", { check: { name: "changed-paths", params: { paths: ["a"] } } });
+  const merged = mergeRules([listed], parseRepoConfig("override:\n  p:\n    with: null\n").config);
+  assert.deepEqual(merged.rules[0]?.check, { name: "changed-paths", params: { paths: ["a"] } });
+  assert.match(String(merged.warnings[0]), /override\.p: check: changed-paths の with が不正/);
+});
+
+test("a disabled standard rule cannot be redefined by the repository under the same id", () => {
+  const { config } = parseRepoConfig("disable: [a]\nrules:\n  - { id: a, severity: warning, description: 緩い }\n");
+  const { rules, warnings } = mergeRules([rule("a")], config);
+  assert.deepEqual(rules, []);
+  assert.deepEqual(warnings, ["rules: a は標準ルールと id が重なるので無視した"]);
 });

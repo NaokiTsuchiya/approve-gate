@@ -53,7 +53,13 @@ test("requests carry the token and the repository path", () =>
   withFakes(async ({ github: fake }) => {
     fake.addPullRequest("o", "r", pr, []);
     assert.equal((await new GitHub("tok", "o", "r").pull(3)).head.sha, "head");
-    assert.deepEqual(fake.requests[0], { method: "GET", path: "/repos/o/r/pulls/3", authorization: "Bearer tok" });
+    assert.deepEqual(fake.requests[0], {
+      method: "GET",
+      path: "/repos/o/r/pulls/3",
+      authorization: "Bearer tok",
+      accept: "application/vnd.github+json",
+      body: undefined,
+    });
   }));
 
 test("files pages until a short page", () =>
@@ -83,9 +89,23 @@ test("check runs: create, find by name and app, finish in chunks of 50", () =>
     assert.equal(await github.hasCheck("approve-gate", "head", fake.appId), true);
     assert.equal(await github.hasCheck("approve-gate", "head", 1), false);
 
+    assert.equal(fake.checkRuns[0]?.status, "in_progress");
     await github.finishCheck(id, outcome(120));
     const [run] = fake.checkRuns;
     assert.ok(run);
+    assert.deepEqual(
+      fake.requests
+        .filter((r) => r.method === "PATCH")
+        .map((r) => {
+          const body = r.body as { status?: string; conclusion?: string; output: { annotations: unknown[] } };
+          return [body.output.annotations.length, body.status, body.conclusion];
+        }),
+      [
+        [50, undefined, undefined],
+        [50, undefined, undefined],
+        [20, "completed", "action_required"],
+      ],
+    );
     assert.equal(run.updates, 3);
     assert.equal(run.annotations.length, 120);
     assert.equal(run.status, "completed");
@@ -93,11 +113,23 @@ test("check runs: create, find by name and app, finish in chunks of 50", () =>
     assert.equal(run.output.summary?.length, 65_000);
   }));
 
+test("finishCheck sends no empty chunk when the annotations fill the last one", () =>
+  withFakes(async ({ github: fake }) => {
+    const github = new GitHub("tok", "o", "r");
+    await github.finishCheck(await github.startCheck("approve-gate", "head"), outcome(100));
+    assert.equal(fake.checkRuns[0]?.updates, 2);
+  }));
+
 test("finishCheck without annotations still completes the check run", () =>
   withFakes(async ({ github: fake }) => {
     const github = new GitHub("tok", "o", "r");
     await github.finishCheck(await github.startCheck("approve-gate", "head"), outcome(0));
     assert.equal(fake.checkRuns[0]?.conclusion, "action_required");
+    assert.deepEqual(fake.requests.at(-1)?.body, {
+      output: { title: "t", summary: "s".repeat(65_000), annotations: [] },
+      status: "completed",
+      conclusion: "action_required",
+    });
   }));
 
 test("findComment only matches our marker posted by our app, across pages", () =>
@@ -105,6 +137,7 @@ test("findComment only matches our marker posted by our app, across pages", () =
     for (let i = 0; i < 120; i++) fake.addComment("o", "r", 3, { body: `c${i}`, performed_via_github_app: null });
     fake.addComment("o", "r", 3, { body: "<!-- approve-gate -->", performed_via_github_app: { id: 99 } });
     fake.addComment("o", "r", 3, { body: "<!-- approve-gate -->", performed_via_github_app: null });
+    fake.addComment("o", "r", 3, { body: undefined as never, performed_via_github_app: { id: fake.appId } });
     const ours = fake.addComment("o", "r", 3, {
       body: "<!-- approve-gate -->\nok",
       performed_via_github_app: { id: fake.appId },
@@ -119,6 +152,7 @@ test("upsertComment creates a comment, then edits it", () =>
     await github.upsertComment(3, null, "first");
     const [created] = fake.comments("o", "r", 3);
     assert.ok(created);
+    assert.equal(created.body, "first");
     await github.upsertComment(3, created.id, "second");
     assert.deepEqual(
       fake.comments("o", "r", 3).map((c) => c.body),
@@ -133,10 +167,24 @@ test("errors are raised with the status, except a missing file", () =>
     await assert.rejects(github.finishCheck(12345, outcome(0)), /404/);
     fake.failNext(/^GET \/repos\/o\/r\/pulls\/3\/files$/, 502);
     await assert.rejects(github.files(3), /502/);
+    fake.failNext(/^GET \/repos\/o\/r\/contents\//, 500);
+    await assert.rejects(github.fileAt("a", "main"), /GitHub GET \/contents\/a\?ref=main: 500/);
   }));
 
 test("approve submits an approving review on the given commit", () =>
   withFakes(async ({ github: fake }) => {
     await new GitHub("tok", "o", "r").approve(3, "head", "ok");
     assert.deepEqual(fake.reviews("o", "r", 3), [{ commit_id: "head", event: "APPROVE", body: "ok" }]);
+  }));
+
+test("files stops at 3000 files", () =>
+  withFakes(async ({ github: fake }) => {
+    fake.addPullRequest(
+      "o",
+      "r",
+      pr,
+      Array.from({ length: 3100 }, (_, i) => file(`f${i}.ts`)),
+    );
+    assert.equal((await new GitHub("tok", "o", "r").files(3)).length, 3000);
+    assert.equal(fake.requests.length, 30);
   }));

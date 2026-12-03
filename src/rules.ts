@@ -33,7 +33,7 @@ export interface RuleSet {
 const SEVERITIES: readonly Severity[] = ["human", "warning"];
 
 function isSeverity(value: unknown): value is Severity {
-  return typeof value === "string" && (SEVERITIES as readonly string[]).includes(value);
+  return (SEVERITIES as readonly unknown[]).includes(value);
 }
 
 export function parseRuleFile(text: string): Omit<Rule, "source"> {
@@ -147,7 +147,8 @@ export function mergeRules(standard: Rule[], config: RepoConfig): RuleSet {
   }
 
   for (const rule of config.rules) {
-    if (byId.has(rule.id)) warnings.push(`rules: ${rule.id} は標準ルールと id が重なるので無視した`);
+    if (standard.some((s) => s.id === rule.id))
+      warnings.push(`rules: ${rule.id} は標準ルールと id が重なるので無視した`);
     else byId.set(rule.id, rule);
   }
 

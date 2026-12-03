@@ -49,10 +49,11 @@ interface Options {
   pr?: Partial<PullRequest>;
   changed?: ChangedFile[];
   config?: string | null;
+  standardRules?: GateDeps["standardRules"];
 }
 
 function setup(options: Options = {}) {
-  const calls = { review: 0, configRef: "", reviewedRules: [] as string[] };
+  const calls = { review: 0, configRef: "", reviewedRules: [] as string[], body: "" };
   const pr: PullRequest = {
     number: 1,
     title: "t",
@@ -70,9 +71,10 @@ function setup(options: Options = {}) {
       calls.configRef = ref;
       return options.config ?? null;
     },
-    standardRules: (set) => (set === "standard" ? standard : null),
-    review: async (rules) => {
+    standardRules: options.standardRules ?? ((set) => (set === "standard" ? standard : null)),
+    review: async (rules, context) => {
       calls.review++;
+      calls.body = context.body;
       calls.reviewedRules = rules.map((rule) => rule.id);
       return { summary: "ok", findings: [], needsHumanReason: null, costUsd: 0.1 };
     },
@@ -84,13 +86,24 @@ test("clean PR is approved, reads config from base and reports its cost", async 
   const { pr, deps, calls } = setup();
   const result = await runGate("o/r", pr, deps);
   assert.equal(result.outcome.conclusion, "success");
+  assert.equal(result.outcome.summary, "ok");
   assert.equal(result.costUsd, 0.1);
   assert.equal(calls.configRef, "base");
+  assert.equal(calls.body, "");
 });
 
 test("draft PRs are not reviewed", async () => {
   const { pr, deps, calls } = setup({ pr: { draft: true } });
-  assert.equal((await runGate("o/r", pr, deps)).outcome.conclusion, "neutral");
+  assert.deepEqual(await runGate("o/r", pr, deps), {
+    costUsd: 0,
+    outcome: {
+      verdict: "needs_human",
+      conclusion: "neutral",
+      title: "draft は判定しない",
+      summary: "Ready for review にすると判定する。",
+      annotations: [],
+    },
+  });
   assert.equal(calls.review, 0);
 });
 
@@ -125,6 +138,7 @@ test("a check that hands over to a human skips the model", async () => {
   });
   const { outcome, costUsd } = await runGate("o/r", pr, deps);
   assert.equal(outcome.verdict, "needs_human");
+  assert.match(outcome.summary, /^機械のチェックで人に委ねることが決まったので、Claude には判定させていない。\n/);
   assert.deepEqual(
     outcome.annotations.map((a) => [a.path, a.start_line]),
     [["k.pem", 1]],
@@ -160,6 +174,29 @@ test("repository rules can use checks", async () => {
 });
 
 test("unknown extends falls back to standard with a warning", async () => {
-  const { pr, deps } = setup({ config: "extends: nope\n" });
+  const { pr, deps, calls } = setup({ config: "extends: nope\n" });
   assert.match((await runGate("o/r", pr, deps)).outcome.summary, /nope/);
+  assert.deepEqual(calls.reviewedRules, ["s"]);
+});
+
+test("without any standard rules, only the repository's checks decide", async () => {
+  const { pr, deps, calls } = setup({
+    standardRules: () => null,
+    config: "extends: gone\n",
+    pr: { body: "説明" },
+  });
+  const { outcome, costUsd } = await runGate("o/r", pr, deps);
+  assert.equal(outcome.verdict, "approve");
+  assert.equal(
+    outcome.summary,
+    "機械のチェックだけで判定した。\n\n### ルール設定の警告\n- extends: gone という標準ルールはないので standard を使った",
+  );
+  assert.equal(costUsd, 0);
+  assert.equal(calls.review, 0);
+});
+
+test("the PR body is passed to the model", async () => {
+  const { pr, deps, calls } = setup({ pr: { body: "説明" } });
+  await runGate("o/r", pr, deps);
+  assert.equal(calls.body, "説明");
 });
