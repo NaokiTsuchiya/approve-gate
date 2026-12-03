@@ -4,7 +4,6 @@ import type { Rule } from "./rules.ts";
 import { COMMENT_MARKER, changedLines, commentBody, decide, type Finding, shouldComment } from "./verdict.ts";
 
 const rules: Rule[] = [
-  { id: "block", title: "Block", severity: "blocking", locked: false, body: "", source: "standard" },
   { id: "ask", title: "Ask", severity: "human", locked: false, body: "", source: "standard" },
   { id: "note", title: "Note", severity: "warning", locked: false, body: "", source: "standard" },
 ];
@@ -21,10 +20,6 @@ test("warning findings still approve but are annotated", () => {
   assert.equal(outcome.annotations[0].annotation_level, "notice");
 });
 
-test("blocking wins over human", () => {
-  assert.equal(decide({ ...base, findings: [finding("ask"), finding("block")] }).conclusion, "failure");
-});
-
 test("human-severity findings and model doubts need a human", () => {
   assert.equal(decide({ ...base, findings: [finding("ask")] }).verdict, "needs_human");
   assert.equal(decide({ ...base, findings: [], humanReason: "unclear" }).conclusion, "action_required");
@@ -33,12 +28,11 @@ test("human-severity findings and model doubts need a human", () => {
 test("the summary gives reasons per verdict and marks findings from checks", () => {
   const outcome = decide({
     ...base,
-    findings: [finding("block"), { ...finding("ask"), source: "check" }, finding("note")],
+    findings: [finding("ask"), { ...finding("ask"), source: "check" }, finding("note")],
   });
-  assert.equal(outcome.verdict, "reject");
-  assert.equal(outcome.title, "承認しない");
-  assert.match(outcome.summary, /### 承認しない理由\n- `block` a.tf:3: m\n/);
-  assert.match(outcome.summary, /### 人の判断が要る理由\n- `ask` a.tf:3: m（機械のチェック）/);
+  assert.equal(outcome.verdict, "needs_human");
+  assert.equal(outcome.title, "人に委ねる");
+  assert.match(outcome.summary, /### 人に委ねる理由\n- `ask` a.tf:3: m\n- `ask` a.tf:3: m（機械のチェック）\n/);
   assert.match(outcome.summary, /### 参考\n- `note`/);
   assert.doesNotMatch(outcome.summary, /修正/);
 });
@@ -66,7 +60,7 @@ test("changedLines adds additions and deletions", () => {
 test("comments only when there is something to say, then keeps the comment up to date", () => {
   const clean = decide({ ...base, findings: [] });
   const noted = decide({ ...base, findings: [finding("note")] });
-  const blocked = decide({ ...base, findings: [finding("block")] });
+  const blocked = decide({ ...base, findings: [finding("ask")] });
   assert.equal(shouldComment(clean, false), false);
   assert.equal(shouldComment(clean, true), true);
   assert.equal(shouldComment(noted, false), true);
@@ -75,5 +69,5 @@ test("comments only when there is something to say, then keeps the comment up to
   const body = commentBody(blocked, "abc123");
   assert.ok(body.startsWith(COMMENT_MARKER));
   assert.match(body, /abc123/);
-  assert.match(body, /承認しない/);
+  assert.match(body, /人に委ねる/);
 });

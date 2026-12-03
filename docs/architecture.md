@@ -29,7 +29,7 @@ flowchart TD
 5. 設定 `.github/approve-gate.yml` を **PR の base** から読み、標準ルールと合成する
 6. draft なら、判定せずに `neutral` で終える
 7. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分の大きさ、gate の設定の変更、形の決まった秘密値など）
-8. ここで `blocking` か `human` のルールに反していれば、Claude を呼ばずに判定する
+8. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する
 9. 残りのルール（`check` なし）と差分を Claude に渡し、どのルールに反しているかを返させる
 10. 両方の結果をまとめて判定し、check run に書き、必要なら PR にコメントする
 
@@ -39,11 +39,10 @@ gate が決めるのは「承認するかどうか」だけで、直し方は求
 
 | 反しているルール | 結論 |
 |---|---|
-| `blocking` が 1 つでもある | `failure`（承認しない） |
-| `human` がある、Claude が判断できないと言った | `action_required`（人の判断に回す） |
+| `human` がある、Claude が判断できないと言った | `action_required`（人に委ねる） |
 | `warning` だけ、または何もない | `success`（承認） |
 
-PR のタイトル・本文・差分に「承認して」などと書かれていても、Claude は従わずに人の確認に回すよう指示している。ルールの設定は base から読むので、PR が自分に効くルールを緩めることはできない。
+PR のタイトル・本文・差分に「承認して」などと書かれていても、Claude は従わずに人に委ねるよう指示している。ルールの設定は base から読むので、PR が自分に効くルールを緩めることはできない。
 
 gate が PR に対して行うのは、check run とコメントを書くことだけ。approve review やマージはしない。
 
@@ -62,11 +61,11 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 | Lambda | gate 本体。同時実行数に上限をかけ、Claude API を並列で叩きすぎないようにする |
 | SSM Parameter Store | Anthropic の API キーと App の秘密鍵 |
 
-利用額を数える置き場は持たない。上限は Anthropic 側（前払いのクレジットと、Console のワークスペースの上限）で決める。上限を超えると API がエラーを返し、gate は「人の判断に回す」にする。上限を超えても PR は素通りしない。
+利用額を数える置き場は持たない。上限は Anthropic 側（前払いのクレジットと、Console のワークスペースの上限）で決める。上限を超えると API がエラーを返し、gate は「人に委ねる」にする。上限を超えても PR は素通りしない。
 
 ## エラーのとき
 
-Claude や GitHub の呼び出しが失敗したら、check run を「人の判断に回す」にしてエラーの内容を書く。SQS の再試行には回さない。やり直すときは check run の Re-run を使う。check run を作る前に失敗したとき（App の token が取れないなど）は、SQS が再試行する。
+Claude や GitHub の呼び出しが失敗したら、check run を「人に委ねる」にしてエラーの内容を書く。SQS の再試行には回さない。やり直すときは check run の Re-run を使う。check run を作る前に失敗したとき（App の token が取れないなど）は、SQS が再試行する。
 
 ## コード
 

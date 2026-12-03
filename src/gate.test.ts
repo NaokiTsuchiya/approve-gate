@@ -6,7 +6,7 @@ import type { Rule } from "./rules.ts";
 import type { ChangedFile } from "./verdict.ts";
 
 const standard: Rule[] = [
-  { id: "s", title: "S", severity: "blocking", locked: true, body: "", source: "standard" },
+  { id: "s", title: "S", severity: "human", locked: true, body: "", source: "standard" },
   {
     id: "diff-size",
     title: "D",
@@ -28,7 +28,7 @@ const standard: Rule[] = [
   {
     id: "key",
     title: "K",
-    severity: "blocking",
+    severity: "human",
     locked: true,
     body: "",
     source: "standard",
@@ -119,12 +119,12 @@ test("changing the gate config always needs a human, even when disabled", async 
   assert.equal((await runGate("o/r", pr, deps)).outcome.verdict, "needs_human");
 });
 
-test("a blocking check rejects without calling the model", async () => {
+test("a check that hands over to a human skips the model", async () => {
   const { pr, deps, calls } = setup({
     changed: [{ filename: "k.pem", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+-----BEGIN PRIVATE KEY-----" }],
   });
   const { outcome, costUsd } = await runGate("o/r", pr, deps);
-  assert.equal(outcome.verdict, "reject");
+  assert.equal(outcome.verdict, "needs_human");
   assert.deepEqual(
     outcome.annotations.map((a) => [a.path, a.start_line]),
     [["k.pem", 1]],

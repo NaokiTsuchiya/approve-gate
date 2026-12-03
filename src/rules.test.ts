@@ -5,7 +5,7 @@ import { mergeRules, parseRepoConfig, parseRuleFile, type Rule } from "./rules.t
 const rule = (id: string, extra: Partial<Rule> = {}): Rule => ({
   id,
   title: id,
-  severity: "blocking",
+  severity: "human",
   locked: false,
   body: "",
   source: "standard",
@@ -13,13 +13,11 @@ const rule = (id: string, extra: Partial<Rule> = {}): Rule => ({
 });
 
 test("parseRuleFile reads front matter and body", () => {
-  const parsed = parseRuleFile(
-    "---\nid: no-secrets\nseverity: blocking\nlocked: true\n---\n秘密値をコミットしない。\n",
-  );
+  const parsed = parseRuleFile("---\nid: no-secrets\nseverity: human\nlocked: true\n---\n秘密値をコミットしない。\n");
   assert.deepEqual(parsed, {
     id: "no-secrets",
     title: "no-secrets",
-    severity: "blocking",
+    severity: "human",
     locked: true,
     body: "秘密値をコミットしない。",
   });
@@ -62,7 +60,7 @@ rules:
 test("locked rules cannot be disabled or overridden", () => {
   const { config } = parseRepoConfig("disable: [a]\noverride:\n  a: { severity: warning }\n");
   const { rules, warnings } = mergeRules([rule("a", { locked: true })], config);
-  assert.equal(rules[0].severity, "blocking");
+  assert.equal(rules[0].severity, "human");
   assert.equal(warnings.length, 2);
 });
 
@@ -76,7 +74,7 @@ test("repo rules cannot shadow standard ids", () => {
 test("standard rules are not mutated by overrides", () => {
   const standard = [rule("a")];
   mergeRules(standard, parseRepoConfig("override:\n  a: { severity: warning }\n").config);
-  assert.equal(standard[0].severity, "blocking");
+  assert.equal(standard[0].severity, "human");
 });
 
 test("parseRuleFile reads a check and validates its params", () => {

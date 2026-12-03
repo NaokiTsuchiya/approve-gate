@@ -6,4 +6,4 @@ check: max-changed-lines
 with:
   max: 1500
 ---
-追加と削除の行数の合計が上限を超える PR は、自動では承認しない。リポジトリの `override` で `with.max` を変えられる。
+追加と削除の行数の合計が上限を超える PR は、人に委ねる。リポジトリの `override` で `with.max` を変えられる。

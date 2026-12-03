@@ -56,7 +56,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
 
   if (decisive || modelRules.length === 0) {
     const summary = decisive
-      ? "機械のチェックで承認できないことが決まったので、Claude には判定させていない。"
+      ? "機械のチェックで人に委ねることが決まったので、Claude には判定させていない。"
       : "機械のチェックだけで判定した。";
     return {
       costUsd: 0,

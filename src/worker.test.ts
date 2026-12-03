@@ -56,7 +56,7 @@ function setup(options: FakeOptions = {}) {
     appId: 42,
     github: async () => github,
     review: options.review ?? (async () => ({ summary: "ok", findings: [], needsHumanReason: null, costUsd: 0.2 })),
-    standardRules: () => [{ id: "s", title: "S", severity: "blocking", locked: false, body: "", source: "standard" }],
+    standardRules: () => [{ id: "s", title: "S", severity: "human", locked: false, body: "", source: "standard" }],
     log: (entry) => logs.push(entry),
   };
   return { deps, events, finished, comments, logs };
@@ -79,8 +79,8 @@ test("findings are reported on the check run and as a comment", async () => {
       costUsd: 0.2,
     }),
   });
-  assert.deepEqual(await processJob(job, deps), { verdict: "reject", costUsd: 0.2 });
-  assert.equal(finished[0].conclusion, "failure");
+  assert.deepEqual(await processJob(job, deps), { verdict: "needs_human", costUsd: 0.2 });
+  assert.equal(finished[0].conclusion, "action_required");
   assert.equal(comments.length, 1);
   assert.equal(comments[0].existing, null);
 });

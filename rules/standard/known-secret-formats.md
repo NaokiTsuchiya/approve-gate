@@ -1,7 +1,7 @@
 ---
 id: known-secret-formats
 title: 形の決まった秘密値を追加していない
-severity: blocking
+severity: human
 locked: true
 check: added-pattern
 with:

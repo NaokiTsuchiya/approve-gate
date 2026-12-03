@@ -1,7 +1,7 @@
 import type { Rule, Severity } from "./rules.ts";
 
-export type Verdict = "approve" | "reject" | "needs_human";
-export type Conclusion = "success" | "failure" | "action_required" | "neutral";
+export type Verdict = "approve" | "needs_human";
+export type Conclusion = "success" | "action_required" | "neutral";
 
 export interface Finding {
   rule_id: string;
@@ -15,7 +15,7 @@ export interface Annotation {
   path: string;
   start_line: number;
   end_line: number;
-  annotation_level: "failure" | "warning" | "notice";
+  annotation_level: "warning" | "notice";
   title: string;
   message: string;
 }
@@ -40,14 +40,12 @@ export const GATE_CONFIG_PATH = ".github/approve-gate.yml";
 
 const CONCLUSION: Record<Verdict, Conclusion> = {
   approve: "success",
-  reject: "failure",
   needs_human: "action_required",
 };
 
 const TITLE: Record<Verdict, string> = {
   approve: "承認",
-  reject: "承認しない",
-  needs_human: "人の判断に回す",
+  needs_human: "人に委ねる",
 };
 
 export function changedLines(files: ChangedFile[]): number {
@@ -75,19 +73,17 @@ export function decide(input: {
   const severityOf = (finding: Finding) => byId.get(finding.rule_id)?.severity ?? "warning";
   const withSeverity = (severity: Severity) => input.findings.filter((f) => severityOf(f) === severity);
 
-  const blocking = withSeverity("blocking");
   const human = withSeverity("human");
   const notes = withSeverity("warning");
   const humanReasons = [...(input.humanReason ? [input.humanReason] : []), ...human.map(describe)];
 
-  const verdict: Verdict = blocking.length > 0 ? "reject" : humanReasons.length > 0 ? "needs_human" : "approve";
+  const verdict: Verdict = humanReasons.length > 0 ? "needs_human" : "approve";
 
   const lines = [input.summary];
   const section = (heading: string, items: string[]) => {
     if (items.length > 0) lines.push("", `### ${heading}`, ...items.map((item) => `- ${item}`));
   };
-  section("承認しない理由", blocking.map(describe));
-  section("人の判断が要る理由", humanReasons);
+  section("人に委ねる理由", humanReasons);
   section("参考", notes.map(describe));
   section("ルール設定の警告", input.ruleWarnings);
 
@@ -105,7 +101,7 @@ export function decide(input: {
           path: f.path,
           start_line: line,
           end_line: line,
-          annotation_level: severity === "blocking" ? "failure" : severity === "human" ? "warning" : "notice",
+          annotation_level: severity === "human" ? "warning" : "notice",
           title: byId.get(f.rule_id)?.title ?? f.rule_id,
           message: f.message,
         };

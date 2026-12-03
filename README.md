@@ -7,8 +7,7 @@ pull request を自動で承認してよいかを、ルールに照らして判�
 | 判定 | check run の結論 | 条件 |
 |---|---|---|
 | 承認 | `success` | 反しているルールがない、または `warning` のルールだけ |
-| 承認しない | `failure` | `blocking` のルールに反している |
-| 人の判断に回す | `action_required` | `human` のルールに反している、Claude が判断できない、gate がエラーで止まった（API のクレジット切れを含む） |
+| 人に委ねる | `action_required` | `human` のルールに当てはまる、Claude が判断できない、gate がエラーで止まった（API のクレジット切れを含む） |
 | — | `neutral` | draft（Ready for review で判定する） |
 
 gate は承認するかどうかを決めるだけで、直し方は求めない。ルールの重さはルールの定義で決まり、Claude が返すのは「どのルールに反しているか」だけ。
@@ -25,7 +24,7 @@ gate は承認するかどうかを決めるだけで、直し方は求めない
 ```markdown
 ---
 id: known-secret-formats
-severity: blocking
+severity: human
 locked: true
 check: added-pattern
 with:
@@ -40,11 +39,11 @@ with:
 | `added-pattern` | `patterns`（正規表現の配列）、`paths`（絞り込み）、`message` | 追加した行が正規表現に合う。行ごとに annotation を付ける |
 | `max-changed-lines` | `max` | 追加と削除の行数の合計が `max` を超える |
 
-機械のチェックで `blocking` か `human` のルールに反していれば、Claude は呼ばない（結論が承認でないと決まっているので、費用をかけない）。Claude の判定のルールが 1 つもない場合も呼ばない。
+機械のチェックで `human` のルールに当てはまれば、Claude は呼ばない（結論が承認でないと決まっているので、費用をかけない）。Claude の判定のルールが 1 つもない場合も呼ばない。
 
 チェッカーを足すときは、`src/checks/` に `defineChecker({ name, params, run })` のファイルを作り、`src/checks/index.ts` の一覧に足す。`params` は zod のスキーマで、ルールの `with` を読み込みの時点で検証する（標準ルールが不正なら起動時に落ち、リポジトリのルールが不正なら警告を出してそのルールを外す）。`run` は差分と PR の情報だけから結果を返す純粋関数にする。
 
-各リポジトリは `.github/approve-gate.yml` で上書きする。gate はこのファイルを **PR の base** から読むので、PR が自分に効くルールを変えることはできない。このファイルを変える PR は必ず人の判断に回る（`gate-config-change`）。
+各リポジトリは `.github/approve-gate.yml` で上書きする。gate はこのファイルを **PR の base** から読むので、PR が自分に効くルールを変えることはできない。このファイルを変える PR は必ず人に委ねる（`gate-config-change`）。
 
 ```yaml
 extends: standard
@@ -86,7 +85,7 @@ EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm 
 | `GITHUB_API_URL` | GitHub API の URL（既定 `https://api.github.com`。e2e で偽物に向ける） |
 | `ANTHROPIC_BASE_URL` | Anthropic API の URL（SDK が読む。e2e で偽物に向ける） |
 
-API の利用額の上限は Anthropic 側（前払いのクレジットと Console のワークスペースの上限）で決める。超えると API がエラーを返し、gate は人の確認にする。
+API の利用額の上限は Anthropic 側（前払いのクレジットと Console のワークスペースの上限）で決める。超えると API がエラーを返し、gate は人に委ねる。
 
 同じ PR への連続した push では、PR の最新でなくなったコミットは判定しない。同じコミットに approve-gate の check run がすでにあれば判定しない（check run の Re-run は除く）。
 

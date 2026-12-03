@@ -1,7 +1,7 @@
 import { parse as parseYaml } from "yaml";
 import { parseCheck } from "./checks/index.ts";
 
-export type Severity = "blocking" | "human" | "warning";
+export type Severity = "human" | "warning";
 
 export interface Rule {
   id: string;
@@ -30,7 +30,7 @@ export interface RuleSet {
   warnings: string[];
 }
 
-const SEVERITIES: readonly Severity[] = ["blocking", "human", "warning"];
+const SEVERITIES: readonly Severity[] = ["human", "warning"];
 
 function isSeverity(value: unknown): value is Severity {
   return typeof value === "string" && (SEVERITIES as readonly string[]).includes(value);

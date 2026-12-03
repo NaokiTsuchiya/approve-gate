@@ -211,7 +211,7 @@ test("a clean review passes the check without a comment", async () => {
   assert.deepEqual(await comments(1), []);
 });
 
-test("a blocking finding fails the check and comments on the pull request", async () => {
+test("a finding hands the PR to a human and comments on it", async () => {
   await openPullRequest(2, {
     kind: "review",
     review: {
@@ -221,7 +221,7 @@ test("a blocking finding fails the check and comments on the pull request", asyn
     },
   });
   const check = await completedCheck(2);
-  assert.equal(check.conclusion, "failure");
+  assert.equal(check.conclusion, "action_required");
   assert.equal(check.output?.annotations?.length, 1);
   const [comment] = await comments(2);
   assert.match(comment, /<!-- approve-gate -->/);
@@ -233,7 +233,7 @@ test("an API error leaves the decision to a human", async () => {
   assert.equal((await completedCheck(3)).conclusion, "action_required");
 });
 
-test("a blocking check rejects without asking Claude", async () => {
+test("a check that hands the PR to a human skips Claude", async () => {
   const before = ((await (await call(ANTHROPIC, "/_control/requests")).json()) as unknown[]).length;
   await openPullRequestWith(4, [
     {
@@ -246,7 +246,7 @@ test("a blocking check rejects without asking Claude", async () => {
     },
   ]);
   const check = await completedCheck(4);
-  assert.equal(check.conclusion, "failure");
+  assert.equal(check.conclusion, "action_required");
   assert.match(check.output?.summary ?? "", /known-secret-formats/);
   const after = ((await (await call(ANTHROPIC, "/_control/requests")).json()) as unknown[]).length;
   assert.equal(after, before);
