@@ -52,12 +52,12 @@ export function changedLines(files: ChangedFile[]): number {
   return files.reduce((sum, file) => sum + file.additions + file.deletions, 0);
 }
 
-export function humanOutcome(reason: string, notes: string[] = []): Outcome {
+export function humanOutcome(reason: string): Outcome {
   return {
     verdict: "needs_human",
     conclusion: "action_required",
     title: TITLE.needs_human,
-    summary: [reason, ...notes.map((n) => `- ${n}`)].join("\n"),
+    summary: reason,
     annotations: [],
   };
 }

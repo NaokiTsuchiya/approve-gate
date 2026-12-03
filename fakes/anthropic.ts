@@ -8,7 +8,8 @@ export interface FakeReview {
 
 export type Scenario =
   | { kind: "review"; review: FakeReview }
-  | { kind: "stop"; stopReason: "refusal" | "max_tokens"; text: string }
+  | { kind: "stop"; stopReason: Anthropic.StopReason; text: string }
+  | { kind: "content"; content: Anthropic.ContentBlock[] }
   | { kind: "error"; status: number; type: string; message: string };
 
 export const cleanReview: FakeReview = { summary: "問題なし", findings: [], needs_human_reason: null };
@@ -26,7 +27,9 @@ const usage: Anthropic.Usage = {
   speed: "standard",
 };
 
-function message(text: string, stopReason: Anthropic.StopReason): Anthropic.Message {
+const text = (value: string): Anthropic.TextBlock => ({ type: "text", text: value, citations: null });
+
+function message(content: Anthropic.ContentBlock[], stopReason: Anthropic.StopReason): Anthropic.Message {
   return {
     id: "msg_fake",
     type: "message",
@@ -34,7 +37,7 @@ function message(text: string, stopReason: Anthropic.StopReason): Anthropic.Mess
     model: "claude-opus-5-5",
     container: null,
     diagnostics: null,
-    content: [{ type: "text", text, citations: null }],
+    content,
     stop_reason: stopReason,
     stop_details: null,
     stop_sequence: null,
@@ -62,9 +65,11 @@ export class FakeAnthropic {
     const scenario = this.queue.shift() ?? { kind: "review", review: cleanReview };
     switch (scenario.kind) {
       case "review":
-        return Response.json(message(JSON.stringify(scenario.review), "end_turn"));
+        return Response.json(message([text(JSON.stringify(scenario.review))], "end_turn"));
       case "stop":
-        return Response.json(message(scenario.text, scenario.stopReason));
+        return Response.json(message([text(scenario.text)], scenario.stopReason));
+      case "content":
+        return Response.json(message(scenario.content, "end_turn"));
       case "error":
         return Response.json(
           { type: "error", error: { type: scenario.type, message: scenario.message } },

@@ -68,3 +68,15 @@ test("skipReason drops closed PRs, superseded heads and duplicate deliveries", (
 test("an explicit re-run reviews again even if a check exists", () => {
   assert.equal(skipReason({ ...job, rerun: true }, { state: "open", head: { sha: "new" } }, true), null);
 });
+
+test("a pull_request delivery without an action is ignored", () => {
+  assert.equal(jobFromDelivery(JSON.stringify({ ...common, pull_request: pullRequest(1) })), null);
+});
+
+test("a check_run event without a check_run body is ignored", () => {
+  const body = JSON.stringify({
+    Data: { ...common, action: "rerequested" },
+    Metadata: { "x-github-event": "check_run" },
+  });
+  assert.equal(jobFromDelivery(body), null);
+});

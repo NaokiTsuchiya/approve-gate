@@ -85,3 +85,21 @@ test("parseCheck rejects unknown checkers and invalid params", () => {
   assert.throws(() => parseCheck("added-pattern", { patterns: ["("] }), /正規表現/);
   assert.throws(() => parseCheck(undefined, {}), /名前がない/);
 });
+
+test("parseCheck names the whole with when it is not an object", () => {
+  assert.throws(() => parseCheck("max-changed-lines", "ten"), /with: /);
+  assert.deepEqual(parseCheck("max-changed-lines", { max: 3 }), { name: "max-changed-lines", params: { max: 3 } });
+});
+
+test("a rule whose checker is gone fails instead of being skipped", () => {
+  const ghost: Rule = {
+    id: "g",
+    title: "g",
+    severity: "human",
+    locked: false,
+    body: "",
+    source: "standard",
+    check: { name: "removed-checker", params: {} },
+  };
+  assert.throws(() => runChecks([ghost], context([])), /rules\.g: removed-checker/);
+});

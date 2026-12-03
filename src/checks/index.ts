@@ -32,7 +32,7 @@ export function runChecks(rules: Rule[], context: CheckContext): Finding[] {
   return rules.flatMap((rule) => {
     if (!rule.check) return [];
     const checker = byName.get(rule.check.name);
-    if (!checker) return [];
+    if (!checker) throw new Error(`rules.${rule.id}: ${rule.check.name} というチェッカーはない`);
     return checker.run(rule.check.params, context).map((hit) => ({
       rule_id: rule.id,
       path: hit.path,

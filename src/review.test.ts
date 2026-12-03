@@ -26,6 +26,16 @@ test("user prompt marks renames and missing patches", () => {
   assert.match(prompt, /# a\.ts -> b\.ts\n\(差分なし、またはバイナリ\)/);
 });
 
+test("cost treats missing cache counts as zero", () => {
+  const usage = {
+    input_tokens: 1_000_000,
+    output_tokens: 0,
+    cache_creation_input_tokens: null,
+    cache_read_input_tokens: null,
+  } as never;
+  assert.equal(costUsd(usage), 4);
+});
+
 test("cost counts cache reads and writes separately", () => {
   const usage = {
     input_tokens: 1_000_000,
@@ -76,19 +86,55 @@ test("review returns the findings the model reports", () =>
     assert.deepEqual(result.findings, [{ rule_id: "r1", path: "a.ts", line: 1, message: "m" }]);
   }));
 
-for (const [name, scenario] of [
-  ["a refusal", { kind: "stop", stopReason: "refusal", text: "" }],
-  ["a response cut off by max_tokens", { kind: "stop", stopReason: "max_tokens", text: '{"summary": "' }],
-  ["a response that is not the requested JSON", { kind: "review", review: { summary: 1 } as never }],
+for (const [name, scenario, reason] of [
+  [
+    "a refusal",
+    { kind: "stop", stopReason: "refusal", text: "" },
+    "モデルの応答が途中で終わった（stop_reason: refusal）",
+  ],
+  [
+    "a response cut off by max_tokens",
+    { kind: "stop", stopReason: "max_tokens", text: '{"summary": "' },
+    "モデルの応答が途中で終わった（stop_reason: max_tokens）",
+  ],
+  [
+    "a response that is not JSON",
+    { kind: "stop", stopReason: "end_turn", text: "LGTM" },
+    "モデルの応答が JSON として読めない",
+  ],
+  [
+    "a response that is not the requested JSON",
+    { kind: "review", review: { summary: 1 } as never },
+    "モデルの応答が判定の形になっていない",
+  ],
 ] as const) {
   test(`${name} needs a human`, () =>
     withFakes(async ({ anthropic }) => {
       anthropic.enqueue(scenario as Scenario);
       const result = await review(client(), rules, context, "medium");
-      assert.ok(result.needsHumanReason);
-      assert.deepEqual(result.findings, []);
+      assert.deepEqual(result, {
+        summary: "モデルが判定を返さなかった。",
+        findings: [],
+        needsHumanReason: reason,
+        costUsd: 0.18,
+      });
     }));
 }
+
+test("only text blocks are read as the verdict", () =>
+  withFakes(async ({ anthropic }) => {
+    anthropic.enqueue({
+      kind: "content",
+      content: [
+        { type: "thinking", thinking: "{", signature: "sig" },
+        { type: "text", text: '{"summary":"ok","findings":[],', citations: null },
+        { type: "text", text: '"needs_human_reason":"why"}', citations: null },
+      ],
+    });
+    const result = await review(client(), rules, context, "low");
+    assert.equal(result.summary, "ok");
+    assert.equal(result.needsHumanReason, "why");
+  }));
 
 test("API errors are raised for the caller to handle", () =>
   withFakes(async ({ anthropic }) => {

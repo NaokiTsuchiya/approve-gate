@@ -115,3 +115,74 @@ test("override.with with bad params keeps the old params and warns", () => {
   assert.deepEqual(merged.rules[0]?.check?.params, { max: 10 });
   assert.match(String(merged.warnings[0]), /override\.size/);
 });
+
+test("parseRuleFile requires front matter and an id", () => {
+  assert.throws(() => parseRuleFile("no front matter"), /front matter/);
+  assert.throws(() => parseRuleFile("---\n\n---\nbody"), /no id/);
+  assert.throws(() => parseRuleFile('---\nid: ""\nseverity: human\n---\n'), /no id/);
+  assert.equal(parseRuleFile("---\nid: x\ntitle: X\nseverity: warning\n---\n").title, "X");
+});
+
+test("an empty repo config is the default config", () => {
+  assert.deepEqual(parseRepoConfig(""), {
+    config: { extends: "standard", rules: [], override: {}, disable: [] },
+    warnings: [],
+  });
+  assert.equal(parseRepoConfig("extends: strict\n").config.extends, "strict");
+});
+
+test("unreadable repo rules are dropped with a warning", () => {
+  const { config, warnings } = parseRepoConfig(`
+rules:
+  - not-an-object
+  - { severity: human, description: no id }
+  - { id: a, severity: human }
+  - { id: b, severity: fatal, description: x }
+  - { id: c, title: C, severity: warning, check: max-changed-lines, with: { max: 1 } }
+`);
+  assert.equal(warnings.length, 4);
+  assert.ok(warnings.every((w) => w.startsWith("rules の項目を読めない")));
+  assert.deepEqual(config.rules, [
+    {
+      id: "c",
+      title: "C",
+      severity: "warning",
+      locked: false,
+      body: "",
+      source: "repository",
+      check: { name: "max-changed-lines", params: { max: 1 } },
+    },
+  ]);
+});
+
+test("invalid overrides are dropped with a warning", () => {
+  const { config, warnings } = parseRepoConfig(`
+override:
+  a: { severity: fatal }
+  b: {}
+  c: null
+  d: { with: { max: 2 } }
+`);
+  assert.deepEqual(config.override, { d: { with: { max: 2 } } });
+  assert.deepEqual(warnings, [
+    "override.a の severity が不正",
+    "override.b に severity も with もない",
+    "override.c に severity も with もない",
+  ]);
+});
+
+test("override.with replaces params that are not objects", () => {
+  const listed = rule("p", { check: { name: "changed-paths", params: { paths: ["a"] } } });
+  const { config } = parseRepoConfig("override:\n  p:\n    with: [1]\n");
+  const merged = mergeRules([listed], config);
+  assert.match(String(merged.warnings[0]), /override\.p/);
+});
+
+test("disable and override of unknown rules warn", () => {
+  const { config } = parseRepoConfig("disable: [x, 1]\noverride:\n  y: { severity: warning }\n");
+  assert.deepEqual(config.disable, ["x"]);
+  assert.deepEqual(mergeRules([], config).warnings, [
+    "disable: x は標準ルールにない",
+    "override: y は有効なルールにない",
+  ]);
+});

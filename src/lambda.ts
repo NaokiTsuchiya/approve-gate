@@ -1,0 +1,78 @@
+import { resolve } from "node:path";
+import Anthropic from "@anthropic-ai/sdk";
+import { GetParameterCommand, type GetParameterCommandOutput } from "@aws-sdk/client-ssm";
+import { createAppAuth } from "@octokit/auth-app";
+import { request } from "@octokit/request";
+import { z } from "zod";
+import { GitHub } from "./github.ts";
+import { review } from "./review.ts";
+import { loadStandardRules } from "./standard-rules.ts";
+import { processRecords, type SqsRecord, type WorkerDeps } from "./worker.ts";
+
+const Config = z.object({
+  GITHUB_APP_ID: z.coerce.number().int().positive(),
+  GITHUB_APP_PRIVATE_KEY_PARAMETER: z.string().min(1),
+  ANTHROPIC_API_KEY_PARAMETER: z.string().min(1),
+  GITHUB_API_URL: z.url().default("https://api.github.com"),
+  RULES_DIR: z.string().min(1).default("rules"),
+  REVIEW_EFFORT: z.enum(["low", "medium", "high"]).default("medium"),
+});
+
+export interface ParameterStore {
+  send(command: GetParameterCommand): Promise<Pick<GetParameterCommandOutput, "Parameter">>;
+}
+
+export type Handler = (event: { Records: SqsRecord[] }) => Promise<{ batchItemFailures: { itemIdentifier: string }[] }>;
+
+export function createHandler(
+  env: Record<string, string | undefined>,
+  ssm: ParameterStore,
+  log: WorkerDeps["log"] = (entry) => console.log(JSON.stringify(entry)),
+): Handler {
+  const parsed = Config.safeParse(env);
+  if (!parsed.success) {
+    throw new Error(
+      `invalid environment: ${parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}`,
+    );
+  }
+  const config = parsed.data;
+  const rulesDir = resolve(config.RULES_DIR);
+
+  const parameters = new Map<string, Promise<string>>();
+  const parameter = (name: string): Promise<string> => {
+    let value = parameters.get(name);
+    if (!value) {
+      value = ssm.send(new GetParameterCommand({ Name: name, WithDecryption: true })).then(({ Parameter }) => {
+        if (!Parameter?.Value) throw new Error(`SSM parameter ${name} is empty`);
+        return Parameter.Value;
+      });
+      value.catch(() => parameters.delete(name));
+      parameters.set(name, value);
+    }
+    return value;
+  };
+
+  const deps: WorkerDeps = {
+    appId: config.GITHUB_APP_ID,
+    async github(job) {
+      const auth = createAppAuth({
+        appId: config.GITHUB_APP_ID,
+        privateKey: await parameter(config.GITHUB_APP_PRIVATE_KEY_PARAMETER),
+        request: request.defaults({ baseUrl: config.GITHUB_API_URL }),
+      });
+      const { token } = await auth({ type: "installation", installationId: job.installationId });
+      return new GitHub(token, job.owner, job.repo, config.GITHUB_API_URL);
+    },
+    async review(rules, context) {
+      const anthropic = new Anthropic({ apiKey: await parameter(config.ANTHROPIC_API_KEY_PARAMETER) });
+      return review(anthropic, rules, context, config.REVIEW_EFFORT);
+    },
+    standardRules: (set) => loadStandardRules(rulesDir, set),
+    log,
+  };
+
+  return async (event) => {
+    const failed = await processRecords(event.Records, deps);
+    return { batchItemFailures: failed.map((itemIdentifier) => ({ itemIdentifier })) };
+  };
+}
