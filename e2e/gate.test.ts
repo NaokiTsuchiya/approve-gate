@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { before, test } from "node:test";
 import {
   CreateEventSourceMappingCommand,
@@ -29,7 +28,7 @@ const REPO_PATH = `/repos/${OWNER}/${REPO}`;
 const aws = {
   endpoint: AWS_ENDPOINT,
   region: "us-east-1",
-  ...(process.env.AWS_SHARED_CREDENTIALS_FILE ? {} : { credentials: { accessKeyId: "test", secretAccessKey: "test" } }),
+  credentials: { accessKeyId: "test", secretAccessKey: "test" },
 };
 const lambda = new LambdaClient(aws);
 const sqs = new SQSClient(aws);
@@ -79,12 +78,10 @@ async function deploy(): Promise<void> {
   await lambda.send(
     new CreateFunctionCommand({
       FunctionName: FUNCTION,
-      Runtime: (process.env.E2E_RUNTIME ?? "nodejs24.x") as "nodejs24.x",
+      Runtime: "nodejs26.x",
       Handler: "handler.handler",
       Role: "arn:aws:iam::000000000000:role/approve-gate",
-      Code: process.env.E2E_CODE_ZIP
-        ? { ZipFile: readFileSync(process.env.E2E_CODE_ZIP) }
-        : { S3Bucket: "hot-reload", S3Key: resolve("dist") },
+      Code: { ZipFile: readFileSync("dist/function.zip") },
       Timeout: 60,
       Environment: {
         Variables: {

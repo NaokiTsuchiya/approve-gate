@@ -37,7 +37,7 @@ jobs:
           version: 2026.11.14
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
-      - run: docker pull amazon/aws-lambda-nodejs:26-x86_64
+      - run: docker pull public.ecr.aws/lambda/nodejs:26
       - run: pnpm run e2e:up
       - run: pnpm run e2e
       - if: failure()

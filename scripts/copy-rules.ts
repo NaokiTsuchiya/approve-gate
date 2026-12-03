@@ -1,3 +1,3 @@
 import { cpSync } from "node:fs";
 
-cpSync("rules", "dist/rules", { recursive: true });
+cpSync("rules", "dist/function/rules", { recursive: true });

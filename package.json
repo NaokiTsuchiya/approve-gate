@@ -14,7 +14,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check",
     "format": "biome check --write",
-    "build": "esbuild src/handler.ts --bundle --platform=node --target=node26 --format=esm --external:@aws-sdk/* --outfile=dist/handler.mjs --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\" && node scripts/copy-rules.ts"
+    "build": "esbuild src/handler.ts --bundle --platform=node --target=node26 --format=esm --external:@aws-sdk/* --outfile=dist/function/handler.mjs --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\" && node scripts/copy-rules.ts && node scripts/package.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
@@ -25,7 +25,6 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@aws-sdk/client-cloudwatch-logs": "^3.1178.0",
     "@aws-sdk/client-lambda": "^3.1178.0",
     "@aws-sdk/client-sqs": "^3.1178.0",
     "@biomejs/biome": "^2.6.9",

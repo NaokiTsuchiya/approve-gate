@@ -39,7 +39,7 @@ rules:
 
 ## 実行環境
 
-EventBridge の Webhook Events → subscriber → SQS → この Lambda（`dist/handler.mjs`、`handler`）。
+EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm run build` が作る `dist/function.zip`、ハンドラーは `handler.handler`）。
 
 | 環境変数 | 内容 |
 |---|---|
@@ -75,11 +75,11 @@ pnpm run build
 ### テスト
 
 - `pnpm test`: 単体テスト。GitHub と Claude API は `fakes/` の偽物（状態を持ち、型は `@octokit/openapi-types` と SDK の型から取る）を MSW で差し込む。ネットワークには出ない
-- `pnpm run e2e`: docker compose で LocalStack（SQS・SSM・Lambda）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる
+- `pnpm run e2e`: docker compose で MiniStack（SQS・SSM・Lambda）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる
 
 ```sh
 pnpm run build
-docker pull amazon/aws-lambda-nodejs:26-x86_64
+docker pull public.ecr.aws/lambda/nodejs:26
 pnpm run e2e:up
 pnpm run e2e
 pnpm run e2e:down
@@ -87,8 +87,7 @@ pnpm run e2e:down
 
 e2e の注意:
 
-- LocalStack は 4.14.0 に固定している。これより新しい版は認証トークンが要る
-- 4.14.0 は `nodejs26.x` を受け付けないので、関数は `nodejs24.x` で作り、`LAMBDA_RUNTIME_IMAGE_MAPPING` で Node 26 の公式イメージに差し替えている
-- Lambda のコードは LocalStack の hot reload（`dist/` をそのままマウント）で渡す
+- AWS は MiniStack（MIT）で再現する。Lambda は `LAMBDA_EXECUTOR=docker` と `LAMBDA_STRICT=1` で、AWS 公式の Node 26 のランタイムイメージのコンテナの中で動かす（既定の in-process 実行は、ランタイムに入っている AWS SDK がなく本番と違う）
+- 比べたもの（2026-12）: LocalStack は 2026 年 3 月以降のイメージに認証トークンが要り、それより前の 4.14.0 は `nodejs26.x` を受け付けない。AWS 公式の AWS Emulator（v1 系）は、Lambda の中で `node:events` の `once` が見つからずバンドルが読み込めず、関数から外へ HTTP も出せなかった
 
 GitHub の共通の応答は `e2e/wiremock/mappings/` に置き、PR ごとの応答はテストが WireMock の管理 API で足す。偽の Claude API（`fakes/server.ts`、`fakes/Dockerfile`）は `/v1/messages` を受け、`/_control/*`（`POST /reset`、`POST /scenarios`、`GET /requests`）で応答の筋書きを入れる。
