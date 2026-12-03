@@ -7,7 +7,7 @@ import { runGate } from "./gate.ts";
 import { GitHub } from "./github.ts";
 import { review } from "./review.ts";
 import { loadStandardRules } from "./standard-rules.ts";
-import { humanOutcome } from "./verdict.ts";
+import { COMMENT_MARKER, commentBody, humanOutcome, shouldComment, type Outcome } from "./verdict.ts";
 
 interface SqsEvent {
   Records: { messageId: string; body: string }[];
@@ -45,6 +45,15 @@ async function installationToken(installationId: number): Promise<string> {
   return (await auth({ type: "installation", installationId })).token;
 }
 
+async function comment(github: GitHub, job: Job, outcome: Outcome): Promise<void> {
+  try {
+    const existing = await github.findComment(job.number, COMMENT_MARKER, appId);
+    if (shouldComment(outcome, existing !== null)) await github.upsertComment(job.number, existing, commentBody(outcome, job.headSha));
+  } catch (error) {
+    console.warn(JSON.stringify({ job, commentError: String(error) }));
+  }
+}
+
 async function handle(job: Job): Promise<void> {
   const github = new GitHub(await installationToken(job.installationId), job.owner, job.repo);
   const pr = await github.pull(job.number);
@@ -64,10 +73,13 @@ async function handle(job: Job): Promise<void> {
       review: (rules, context) => review(anthropic, rules, context, effort),
     });
     await github.finishCheck(checkId, result.outcome);
+    await comment(github, job, result.outcome);
     console.log(JSON.stringify({ job, verdict: result.outcome.verdict, costUsd: result.costUsd }));
   } catch (error) {
     console.error(JSON.stringify({ job, error: String(error) }));
-    await github.finishCheck(checkId, humanOutcome(`gate がエラーで止まった: ${(error as Error).message}\n\nやり直すときは check run の Re-run を使う。`));
+    const outcome = humanOutcome(`gate がエラーで止まった: ${(error as Error).message}\n\nやり直すときは check run の Re-run を使う。`);
+    await github.finishCheck(checkId, outcome);
+    await comment(github, job, outcome);
   }
 }
 

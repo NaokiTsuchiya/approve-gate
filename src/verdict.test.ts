@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { changedLines, decide, touchesGateConfig, type Finding } from "./verdict.ts";
+import { COMMENT_MARKER, changedLines, commentBody, decide, shouldComment, touchesGateConfig, type Finding } from "./verdict.ts";
 import type { Rule } from "./rules.ts";
 
 const rules: Rule[] = [
@@ -43,4 +43,19 @@ test("touchesGateConfig catches edits, additions and renames", () => {
   ];
   assert.deepEqual(touchesGateConfig(files), [".github/approve-gate.yml", ".github/approve-gate.yml"]);
   assert.equal(changedLines(files), 2);
+});
+
+test("comments only when there is something to say, then keeps the comment up to date", () => {
+  const clean = decide({ ...base, findings: [] });
+  const noted = decide({ ...base, findings: [finding("note")] });
+  const blocked = decide({ ...base, findings: [finding("block")] });
+  assert.equal(shouldComment(clean, false), false);
+  assert.equal(shouldComment(clean, true), true);
+  assert.equal(shouldComment(noted, false), true);
+  assert.equal(shouldComment(blocked, false), true);
+  assert.equal(shouldComment({ ...clean, conclusion: "neutral" }, true), false);
+  const body = commentBody(blocked, "abc123");
+  assert.ok(body.startsWith(COMMENT_MARKER));
+  assert.match(body, /abc123/);
+  assert.match(body, /修正が必要/);
 });

@@ -93,4 +93,19 @@ export class GitHub {
       });
     }
   }
+
+  async findComment(number: number, marker: string, appId: number): Promise<number | null> {
+    for (let page = 1; ; page++) {
+      const response = await this.request("GET", `/issues/${number}/comments?per_page=100&page=${page}`);
+      const comments = (await response.json()) as { id: number; body?: string; performed_via_github_app?: { id: number } | null }[];
+      const found = comments.find((c) => c.body?.startsWith(marker) && c.performed_via_github_app?.id === appId);
+      if (found) return found.id;
+      if (comments.length < 100) return null;
+    }
+  }
+
+  async upsertComment(number: number, existing: number | null, body: string): Promise<void> {
+    if (existing) await this.request("PATCH", `/issues/comments/${existing}`, { body });
+    else await this.request("POST", `/issues/${number}/comments`, { body });
+  }
 }

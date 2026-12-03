@@ -116,3 +116,14 @@ export function decide(input: {
     }),
   };
 }
+
+export const COMMENT_MARKER = "<!-- approve-gate -->";
+
+export function shouldComment(outcome: Outcome, hasExisting: boolean): boolean {
+  if (outcome.conclusion === "neutral") return false;
+  return hasExisting || outcome.verdict !== "approve" || outcome.annotations.length > 0;
+}
+
+export function commentBody(outcome: Outcome, headSha: string): string {
+  return [COMMENT_MARKER, `## approve-gate: ${outcome.title}`, "", `対象のコミット: ${headSha}`, "", outcome.summary].join("\n");
+}

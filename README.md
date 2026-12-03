@@ -1,6 +1,6 @@
 # approve-gate
 
-Claude で pull request の差分をレビューし、GitHub App 名義の check run（`approve-gate`）で判定を返す。構成と判断の理由は `NaokiTsuchiya/infra` の ADR-0041。
+Claude で pull request の差分をレビューし、GitHub App 名義の check run（`approve-gate`）で判定を返す。全体像は [docs/architecture.md](docs/architecture.md)、設計の判断は `NaokiTsuchiya/infra` の ADR-0043。
 
 ## 判定
 
@@ -53,7 +53,7 @@ API の利用額の上限は Anthropic 側（前払いのクレジットと Cons
 
 同じ PR への連続した push では、PR の最新でなくなったコミットはレビューしない。同じコミットに approve-gate の check run がすでにあればレビューしない（check run の Re-run は除く）。
 
-App の権限: Checks (write)、Pull requests (read)、Contents (read)。購読するイベント: Pull request、Check run。
+App の権限: Checks (write)、Pull requests (write、PR へのコメント)、Contents (read)。購読するイベント: Pull request、Check run。
 
 ## 開発
 
