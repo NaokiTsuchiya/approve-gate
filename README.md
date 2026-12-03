@@ -48,6 +48,8 @@ EventBridge の Webhook Events → subscriber → SQS → この Lambda（`dist/
 | `ANTHROPIC_API_KEY_PARAMETER` | Anthropic の API キーを持つ SSM パラメーター名 |
 | `REVIEW_EFFORT` | `low` / `medium` / `high`（既定 `medium`） |
 | `RULES_DIR` | 標準ルールの置き場（既定は作業ディレクトリの `rules`） |
+| `GITHUB_API_URL` | GitHub API の URL（既定 `https://api.github.com`。e2e で偽物に向ける） |
+| `ANTHROPIC_BASE_URL` | Anthropic API の URL（SDK が読む。e2e で偽物に向ける） |
 
 API の利用額の上限は Anthropic 側（前払いのクレジットと Console のワークスペースの上限）で決める。超えると API がエラーを返し、gate は人の確認にする。
 
@@ -69,3 +71,24 @@ pnpm run build
 ```
 
 `pnpm-workspace.yaml` の `minimumReleaseAge` により、公開から 7 日たっていない版は入らない。
+
+### テスト
+
+- `pnpm test`: 単体テスト。GitHub と Claude API は `fakes/` の偽物（状態を持ち、型は `@octokit/openapi-types` と SDK の型から取る）を MSW で差し込む。ネットワークには出ない
+- `pnpm run e2e`: docker compose で LocalStack（SQS・SSM・Lambda）と偽物のサーバーを立て、SQS に webhook を入れて、偽の GitHub に check run とコメントが付くまでを確かめる
+
+```sh
+pnpm run build
+docker pull amazon/aws-lambda-nodejs:26-x86_64
+pnpm run e2e:up
+pnpm run e2e
+pnpm run e2e:down
+```
+
+e2e の注意:
+
+- LocalStack は 4.14.0 に固定している。これより新しい版は認証トークンが要る
+- 4.14.0 は `nodejs26.x` を受け付けないので、関数は `nodejs24.x` で作り、`LAMBDA_RUNTIME_IMAGE_MAPPING` で Node 26 の公式イメージに差し替えている
+- Lambda のコードは LocalStack の hot reload（`dist/` をそのままマウント）で渡す
+
+偽物のサーバー（`fakes/server.ts`、`fakes/Dockerfile`）は単体でも使える。`/github/*` と `/anthropic/*` が API、`/_control/*` が準備と確認の口（`POST /reset`、`POST /github/pulls`、`POST /github/files`、`POST /anthropic/scenarios`、`GET /github/check-runs`、`GET /github/comments`、`GET /github/requests`、`GET /anthropic/requests`）。

@@ -1,0 +1,28 @@
+name: approve-gate-e2e
+
+services:
+  localstack:
+    image: localstack/localstack:4.14.0
+    ports:
+      - "4566:4566"
+    environment:
+      SERVICES: sqs,ssm,lambda
+      LAMBDA_DOCKER_NETWORK: approve-gate-e2e
+      LAMBDA_RUNTIME_IMAGE_MAPPING: '{"nodejs24.x": "amazon/aws-lambda-nodejs:26-x86_64"}'
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:4566/_localstack/health"]
+      interval: 2s
+      retries: 30
+
+  fakes:
+    build:
+      context: ..
+      dockerfile: fakes/Dockerfile
+    ports:
+      - "8080:8080"
+
+networks:
+  default:
+    name: approve-gate-e2e

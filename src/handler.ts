@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { createAppAuth } from "@octokit/auth-app";
+import { request } from "@octokit/request";
 import { GitHub } from "./github.ts";
 import { review } from "./review.ts";
 import { loadStandardRules } from "./standard-rules.ts";
@@ -28,15 +29,20 @@ function parameter(name: string): Promise<string> {
 }
 
 const appId = Number(env("GITHUB_APP_ID"));
+const githubApiUrl = process.env.GITHUB_API_URL ?? "https://api.github.com";
 const rulesDir = resolve(process.env.RULES_DIR ?? "rules");
 const effort = (process.env.REVIEW_EFFORT ?? "medium") as "low" | "medium" | "high";
 
 const deps: WorkerDeps = {
   appId,
   async github(job) {
-    const auth = createAppAuth({ appId, privateKey: await parameter(env("GITHUB_APP_PRIVATE_KEY_PARAMETER")) });
+    const auth = createAppAuth({
+      appId,
+      privateKey: await parameter(env("GITHUB_APP_PRIVATE_KEY_PARAMETER")),
+      request: request.defaults({ baseUrl: githubApiUrl }),
+    });
     const { token } = await auth({ type: "installation", installationId: job.installationId });
-    return new GitHub(token, job.owner, job.repo);
+    return new GitHub(token, job.owner, job.repo, githubApiUrl);
   },
   async review(rules, context) {
     const anthropic = new Anthropic({ apiKey: await parameter(env("ANTHROPIC_API_KEY_PARAMETER")) });
