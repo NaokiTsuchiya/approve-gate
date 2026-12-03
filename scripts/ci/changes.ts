@@ -14,3 +14,12 @@ export function jobsToRun(changed: readonly string[] | null): Record<Job, boolea
     changed === null || changed.some((file) => !UNAFFECTED[job].some((glob) => matchesGlob(file, glob)));
   return { mutation: affects("mutation"), e2e: affects("e2e") };
 }
+
+const MUTATED = ["src/**/*.ts", "scripts/ci/changes.ts"];
+
+export function mutationTargets(changed: readonly string[] | null): string[] | null {
+  if (changed === null) return null;
+  const relevant = changed.filter((file) => !UNAFFECTED.mutation.some((glob) => matchesGlob(file, glob)));
+  const code = (file: string) => !file.endsWith(".test.ts") && MUTATED.some((glob) => matchesGlob(file, glob));
+  return relevant.every(code) ? relevant : null;
+}

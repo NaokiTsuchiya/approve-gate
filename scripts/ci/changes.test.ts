@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { jobsToRun } from "./changes.ts";
+import { jobsToRun, mutationTargets } from "./changes.ts";
 
 test("without a list of changed files, every job runs", () => {
   assert.deepEqual(jobsToRun(null), { mutation: true, e2e: true });
@@ -48,4 +48,23 @@ test("files the lists do not know about run every job", () => {
 test("the lint config runs neither job, and the rules copy step only the e2e", () => {
   assert.deepEqual(jobsToRun(["biome.json"]), { mutation: false, e2e: false });
   assert.deepEqual(jobsToRun(["scripts/copy-rules.ts"]), { mutation: false, e2e: true });
+});
+
+test("mutation testing is limited to the changed code only when no test or setting changed", () => {
+  assert.equal(mutationTargets(null), null);
+  assert.deepEqual(mutationTargets(["src/rules.ts", "src/checks/index.ts", "README.md"]), [
+    "src/rules.ts",
+    "src/checks/index.ts",
+  ]);
+  assert.deepEqual(mutationTargets(["scripts/ci/changes.ts"]), ["scripts/ci/changes.ts"]);
+  assert.deepEqual(mutationTargets(["README.md"]), []);
+  for (const other of [
+    "src/rules.test.ts",
+    "fakes/github.ts",
+    "stryker.config.json",
+    "package.json",
+    "src/a.snapshot",
+  ]) {
+    assert.equal(mutationTargets(["src/rules.ts", other]), null, other);
+  }
 });

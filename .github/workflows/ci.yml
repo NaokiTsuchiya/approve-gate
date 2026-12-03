@@ -4,8 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  schedule:
-    - cron: "17 0 * * 1"
 
 permissions:
   contents: read # checkout
@@ -17,6 +15,7 @@ jobs:
     outputs:
       mutation: ${{ steps.select.outputs.mutation }}
       e2e: ${{ steps.select.outputs.e2e }}
+      mutation-targets: ${{ steps.select.outputs.mutation-targets }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,7 +56,9 @@ jobs:
         with:
           version: 2026.11.14
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run test:mutation
+      - env:
+          MUTATION_TARGETS: ${{ needs.changes.outputs.mutation-targets }}
+        run: node scripts/ci/mutation.ts
 
   audit:
     runs-on: ubuntu-latest
