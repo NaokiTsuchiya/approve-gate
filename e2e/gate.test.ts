@@ -129,10 +129,10 @@ const readme: FakeFile = {
   patch: "@@ -1 +1 @@\n-# approve-gtae\n+# approve-gate",
 };
 
-async function stubPullRequest(number: number, headSha: string): Promise<void> {
+async function stubPullRequest(number: number, headSha: string, files: FakeFile[]): Promise<void> {
   const stubs = [
     { request: { method: "GET", urlPath: `${REPO_PATH}/pulls/${number}` }, response: pullRequest(number, headSha) },
-    { request: { method: "GET", urlPath: `${REPO_PATH}/pulls/${number}/files` }, response: [readme] },
+    { request: { method: "GET", urlPath: `${REPO_PATH}/pulls/${number}/files` }, response: files },
     {
       request: {
         method: "POST",
@@ -149,8 +149,12 @@ async function stubPullRequest(number: number, headSha: string): Promise<void> {
 }
 
 async function openPullRequest(number: number, ...scenarios: Scenario[]): Promise<void> {
+  await openPullRequestWith(number, [readme], ...scenarios);
+}
+
+async function openPullRequestWith(number: number, files: FakeFile[], ...scenarios: Scenario[]): Promise<void> {
   const headSha = `head-${number}-${Date.now()}`;
-  await stubPullRequest(number, headSha);
+  await stubPullRequest(number, headSha, files);
   if (scenarios.length) await call(ANTHROPIC, "/_control/scenarios", scenarios);
   await sqs.send(
     new SendMessageCommand({
@@ -227,4 +231,23 @@ test("a blocking finding fails the check and comments on the pull request", asyn
 test("an API error leaves the decision to a human", async () => {
   await openPullRequest(3, { kind: "error", status: 529, type: "overloaded_error", message: "Overloaded" });
   assert.equal((await completedCheck(3)).conclusion, "action_required");
+});
+
+test("a blocking check rejects without asking Claude", async () => {
+  const before = ((await (await call(ANTHROPIC, "/_control/requests")).json()) as unknown[]).length;
+  await openPullRequestWith(4, [
+    {
+      filename: "deploy/key.pem",
+      status: "added",
+      additions: 1,
+      deletions: 0,
+      changes: 1,
+      patch: "@@ -0,0 +1 @@\n+-----BEGIN OPENSSH PRIVATE KEY-----",
+    },
+  ]);
+  const check = await completedCheck(4);
+  assert.equal(check.conclusion, "failure");
+  assert.match(check.output?.summary ?? "", /known-secret-formats/);
+  const after = ((await (await call(ANTHROPIC, "/_control/requests")).json()) as unknown[]).length;
+  assert.equal(after, before);
 });

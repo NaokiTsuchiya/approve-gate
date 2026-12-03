@@ -32,7 +32,7 @@ test("the fake's shapes satisfy what the client reads", () => {
 });
 
 const outcome = (annotations: number): Outcome => ({
-  verdict: "request_changes",
+  verdict: "reject",
   conclusion: "failure",
   title: "t",
   summary: "s".repeat(70_000),

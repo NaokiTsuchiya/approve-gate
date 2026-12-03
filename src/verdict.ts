@@ -1,6 +1,6 @@
-import type { Rule } from "./rules.ts";
+import type { Rule, Severity } from "./rules.ts";
 
-export type Verdict = "approve" | "request_changes" | "needs_human";
+export type Verdict = "approve" | "reject" | "needs_human";
 export type Conclusion = "success" | "failure" | "action_required" | "neutral";
 
 export interface Finding {
@@ -8,6 +8,7 @@ export interface Finding {
   path: string;
   line: number | null;
   message: string;
+  source?: "check" | "model";
 }
 
 export interface Annotation {
@@ -39,21 +40,15 @@ export const GATE_CONFIG_PATH = ".github/approve-gate.yml";
 
 const CONCLUSION: Record<Verdict, Conclusion> = {
   approve: "success",
-  request_changes: "failure",
+  reject: "failure",
   needs_human: "action_required",
 };
 
 const TITLE: Record<Verdict, string> = {
   approve: "承認",
-  request_changes: "修正が必要",
-  needs_human: "人の確認が必要",
+  reject: "承認しない",
+  needs_human: "人の判断に回す",
 };
-
-export function touchesGateConfig(files: ChangedFile[]): string[] {
-  return files
-    .flatMap((file) => [file.filename, file.previous_filename])
-    .filter((name): name is string => name === GATE_CONFIG_PATH);
-}
 
 export function changedLines(files: ChangedFile[]): number {
   return files.reduce((sum, file) => sum + file.additions + file.deletions, 0);
@@ -72,56 +67,56 @@ export function humanOutcome(reason: string, notes: string[] = []): Outcome {
 export function decide(input: {
   rules: Rule[];
   findings: Finding[];
-  modelSummary: string;
-  modelHumanReason: string | null;
-  forcedHumanReasons: string[];
+  summary: string;
+  humanReason: string | null;
   ruleWarnings: string[];
 }): Outcome {
   const byId = new Map(input.rules.map((rule) => [rule.id, rule]));
   const severityOf = (finding: Finding) => byId.get(finding.rule_id)?.severity ?? "warning";
+  const withSeverity = (severity: Severity) => input.findings.filter((f) => severityOf(f) === severity);
 
-  const blocking = input.findings.filter((f) => severityOf(f) === "blocking");
-  const human = input.findings.filter((f) => severityOf(f) === "human");
-  const humanReasons = [
-    ...input.forcedHumanReasons,
-    ...(input.modelHumanReason ? [input.modelHumanReason] : []),
-    ...human.map((f) => `${f.rule_id}: ${f.message}`),
-  ];
+  const blocking = withSeverity("blocking");
+  const human = withSeverity("human");
+  const notes = withSeverity("warning");
+  const humanReasons = [...(input.humanReason ? [input.humanReason] : []), ...human.map(describe)];
 
-  const verdict: Verdict =
-    blocking.length > 0 ? "request_changes" : humanReasons.length > 0 ? "needs_human" : "approve";
+  const verdict: Verdict = blocking.length > 0 ? "reject" : humanReasons.length > 0 ? "needs_human" : "approve";
 
-  const lines = [input.modelSummary];
-  if (humanReasons.length > 0) lines.push("", "### 人の確認が要る理由", ...humanReasons.map((r) => `- ${r}`));
-  if (input.findings.length > 0) {
-    lines.push(
-      "",
-      "### 指摘",
-      ...input.findings.map(
-        (f) => `- **${severityOf(f)}** \`${f.rule_id}\` ${f.path}${f.line ? `:${f.line}` : ""}: ${f.message}`,
-      ),
-    );
-  }
-  if (input.ruleWarnings.length > 0) lines.push("", "### ルール設定の警告", ...input.ruleWarnings.map((w) => `- ${w}`));
+  const lines = [input.summary];
+  const section = (heading: string, items: string[]) => {
+    if (items.length > 0) lines.push("", `### ${heading}`, ...items.map((item) => `- ${item}`));
+  };
+  section("承認しない理由", blocking.map(describe));
+  section("人の判断が要る理由", humanReasons);
+  section("参考", notes.map(describe));
+  section("ルール設定の警告", input.ruleWarnings);
 
   return {
     verdict,
     conclusion: CONCLUSION[verdict],
     title: TITLE[verdict],
     summary: lines.join("\n"),
-    annotations: input.findings.map((f) => {
-      const severity = severityOf(f);
-      const line = f.line && f.line > 0 ? f.line : 1;
-      return {
-        path: f.path,
-        start_line: line,
-        end_line: line,
-        annotation_level: severity === "blocking" ? "failure" : severity === "human" ? "warning" : "notice",
-        title: byId.get(f.rule_id)?.title ?? f.rule_id,
-        message: f.message,
-      };
-    }),
+    annotations: input.findings
+      .filter((f) => f.path !== "")
+      .map((f) => {
+        const severity = severityOf(f);
+        const line = f.line && f.line > 0 ? f.line : 1;
+        return {
+          path: f.path,
+          start_line: line,
+          end_line: line,
+          annotation_level: severity === "blocking" ? "failure" : severity === "human" ? "warning" : "notice",
+          title: byId.get(f.rule_id)?.title ?? f.rule_id,
+          message: f.message,
+        };
+      }),
   };
+}
+
+function describe(finding: Finding): string {
+  const where = finding.path ? ` ${finding.path}${finding.line ? `:${finding.line}` : ""}` : "";
+  const by = finding.source === "check" ? "（機械のチェック）" : "";
+  return `\`${finding.rule_id}\`${where}: ${finding.message}${by}`;
 }
 
 export const COMMENT_MARKER = "<!-- approve-gate -->";

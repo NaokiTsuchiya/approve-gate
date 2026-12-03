@@ -79,7 +79,7 @@ test("findings are reported on the check run and as a comment", async () => {
       costUsd: 0.2,
     }),
   });
-  assert.deepEqual(await processJob(job, deps), { verdict: "request_changes", costUsd: 0.2 });
+  assert.deepEqual(await processJob(job, deps), { verdict: "reject", costUsd: 0.2 });
   assert.equal(finished[0].conclusion, "failure");
   assert.equal(comments.length, 1);
   assert.equal(comments[0].existing, null);

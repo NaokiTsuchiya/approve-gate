@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Rule } from "../rules.ts";
+import type { ChangedFile } from "../verdict.ts";
+import { addedLines } from "./checker.ts";
+import { checkerNames, parseCheck, runChecks } from "./index.ts";
+
+const context = (files: ChangedFile[]) => ({ title: "t", body: "", author: "a", baseRef: "main", files });
+const rule = (name: string, params: unknown): Rule => ({
+  id: name,
+  title: name,
+  severity: "human",
+  locked: false,
+  body: "",
+  source: "standard",
+  check: parseCheck(name, params),
+});
+
+test("addedLines numbers added lines in the new file across hunks", () => {
+  const patch = ["@@ -1,3 +1,4 @@", " a", "-b", "+B", "+C", " d", "@@ -10,2 +11,2 @@", " x", "+y"].join("\n");
+  assert.deepEqual(addedLines(patch), [
+    { line: 2, text: "B" },
+    { line: 3, text: "C" },
+    { line: 12, text: "y" },
+  ]);
+  assert.deepEqual(addedLines(undefined), []);
+});
+
+test("changed-paths matches globs on new and previous names", () => {
+  const found = runChecks([rule("changed-paths", { paths: ["db/migrations/**"] })], {
+    ...context([
+      { filename: "src/a.ts", additions: 1, deletions: 0 },
+      { filename: "db/migrations/001.sql", additions: 1, deletions: 0 },
+      { filename: "archive/002.sql", previous_filename: "db/migrations/002.sql", additions: 0, deletions: 0 },
+    ]),
+  });
+  assert.deepEqual(
+    found.map((f) => [f.path, f.message, f.source]),
+    [
+      ["db/migrations/001.sql", "db/migrations/001.sql を変えている", "check"],
+      ["archive/002.sql", "db/migrations/002.sql を変えている", "check"],
+    ],
+  );
+});
+
+test("added-pattern reports matching added lines, optionally only in some paths", () => {
+  const files: ChangedFile[] = [
+    { filename: "a.ts", additions: 2, deletions: 0, patch: "@@ -0,0 +1,2 @@\n+ok\n+AKIAIOSFODNN7EXAMPLE" },
+    { filename: "b.md", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-AKIAIOSFODNN7EXAMPLE\n+gone" },
+    { filename: "c.md", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+AKIAIOSFODNN7EXAMPLE" },
+  ];
+  const all = runChecks([rule("added-pattern", { patterns: ["AKIA[0-9A-Z]{16}"] })], context(files));
+  assert.deepEqual(
+    all.map((f) => [f.path, f.line]),
+    [
+      ["a.ts", 2],
+      ["c.md", 1],
+    ],
+  );
+  const scoped = runChecks([rule("added-pattern", { patterns: ["AKIA"], paths: ["*.ts"] })], context(files));
+  assert.deepEqual(
+    scoped.map((f) => f.path),
+    ["a.ts"],
+  );
+});
+
+test("max-changed-lines reports once when the diff is over the limit", () => {
+  const files = [{ filename: "a", additions: 3, deletions: 2 }];
+  assert.equal(runChecks([rule("max-changed-lines", { max: 5 })], context(files)).length, 0);
+  const [over] = runChecks([rule("max-changed-lines", { max: 4 })], context(files));
+  assert.equal(over.path, "");
+  assert.match(over.message, /5 行/);
+});
+
+test("rules without a check are left to the model", () => {
+  const plain: Rule = { id: "p", title: "p", severity: "human", locked: false, body: "", source: "standard" };
+  assert.deepEqual(runChecks([plain], context([{ filename: "a", additions: 1, deletions: 0 }])), []);
+});
+
+test("parseCheck rejects unknown checkers and invalid params", () => {
+  assert.deepEqual(checkerNames().sort(), ["added-pattern", "changed-paths", "max-changed-lines"]);
+  assert.throws(() => parseCheck("nope", {}), /nope というチェッカーはない/);
+  assert.throws(() => parseCheck("max-changed-lines", { max: -1 }), /max/);
+  assert.throws(() => parseCheck("added-pattern", { patterns: ["("] }), /正規表現/);
+  assert.throws(() => parseCheck(undefined, {}), /名前がない/);
+});

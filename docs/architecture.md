@@ -1,6 +1,6 @@
 # 全体像
 
-approve-gate は、pull request の差分を Claude に読ませ、リポジトリのルールに反していないかを判定する GitHub App。判定は App 名義の check run（`approve-gate`）として PR に付く。required check にすれば、マージを止めるゲートになる。
+approve-gate は、pull request を自動で承認してよいかを、リポジトリのルールに照らして判定する GitHub App。形で決まるルールはコードで確かめ、意味を読む必要があるルールだけを Claude に判定させる。判定は App 名義の check run（`approve-gate`）として PR に付く。required check にすれば、マージを止めるゲートになる。
 
 設計の判断と、ほかの選択肢を採らなかった理由は `NaokiTsuchiya/infra` の ADR-0043 にある。
 
@@ -15,30 +15,32 @@ flowchart TD
     SSM["SSM Parameter Store<br/>API キー・App の秘密鍵"] -.-> L
   end
   L -->|差分・base の設定を読む| GH["GitHub API"]
-  L -->|反しているルールを聞く| C["Claude API"]
+  L -->|機械のチェックで決まらないときだけ| C["Claude API"]
   L -->|check run とコメントを書く| GH
 ```
 
 1. PR が開かれる、push される、または approve-gate の check run が Re-run されると、GitHub App の webhook が EventBridge に届く
 2. EventBridge が webhook の署名を検証し、subscriber で SQS に流す
-3. Lambda が SQS から受け取り、次の場合はレビューしない
+3. Lambda が SQS から受け取り、次の場合は判定しない
    - PR が閉じている
    - そのコミットがもう PR の最新でない（後から新しい push のイベントが来る）
    - そのコミットに approve-gate の check run がすでにある（同じ配信の再送）。Re-run のときはやり直す
 4. check run を「実行中」で作る
 5. 設定 `.github/approve-gate.yml` を **PR の base** から読み、標準ルールと合成する
-6. draft なら、レビューせずに `neutral` で終える。差分が上限を超えていれば、Claude を呼ばずに「人の確認が必要」にする
-7. Claude に差分とルールを渡し、どのルールに反しているかを返させる
-8. 結果を check run に書き、必要なら PR にコメントする
+6. draft なら、判定せずに `neutral` で終える
+7. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分の大きさ、gate の設定の変更、形の決まった秘密値など）
+8. ここで `blocking` か `human` のルールに反していれば、Claude を呼ばずに判定する
+9. 残りのルール（`check` なし）と差分を Claude に渡し、どのルールに反しているかを返させる
+10. 両方の結果をまとめて判定し、check run に書き、必要なら PR にコメントする
 
 ## 承認を誰が決めるか
 
-Claude が返すのは「反しているルールの id と箇所」だけで、結論はコード（`src/verdict.ts`）がルールの重さから決める。
+gate が決めるのは「承認するかどうか」だけで、直し方は求めない。機械のチェックも Claude も「反しているルールの id と箇所」を返すだけで、結論はコード（`src/verdict.ts`）がルールの重さから決める。
 
 | 反しているルール | 結論 |
 |---|---|
-| `blocking` が 1 つでもある | `failure`（修正が必要） |
-| `human` がある、Claude が判断できないと言った、gate の設定を変えている | `action_required`（人の確認が必要） |
+| `blocking` が 1 つでもある | `failure`（承認しない） |
+| `human` がある、Claude が判断できないと言った | `action_required`（人の判断に回す） |
 | `warning` だけ、または何もない | `success`（承認） |
 
 PR のタイトル・本文・差分に「承認して」などと書かれていても、Claude は従わずに人の確認に回すよう指示している。ルールの設定は base から読むので、PR が自分に効くルールを緩めることはできない。
@@ -56,15 +58,15 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 | 部品 | 役割 |
 |---|---|
 | EventBridge Webhook Events | GitHub からの受け口。署名を検証し、GitHub の制限（10 秒）以内に応答する |
-| SQS | レビューには数十秒かかるので、受信と処理を切り離す |
+| SQS | Claude の判定には数十秒かかるので、受信と処理を切り離す |
 | Lambda | gate 本体。同時実行数に上限をかけ、Claude API を並列で叩きすぎないようにする |
 | SSM Parameter Store | Anthropic の API キーと App の秘密鍵 |
 
-利用額を数える置き場は持たない。上限は Anthropic 側（前払いのクレジットと、Console のワークスペースの上限）で決める。上限を超えると API がエラーを返し、gate は「人の確認が必要」にする。上限を超えても PR は素通りしない。
+利用額を数える置き場は持たない。上限は Anthropic 側（前払いのクレジットと、Console のワークスペースの上限）で決める。上限を超えると API がエラーを返し、gate は「人の判断に回す」にする。上限を超えても PR は素通りしない。
 
 ## エラーのとき
 
-Claude や GitHub の呼び出しが失敗したら、check run を「人の確認が必要」にしてエラーの内容を書く。SQS の再試行には回さない。やり直すときは check run の Re-run を使う。check run を作る前に失敗したとき（App の token が取れないなど）は、SQS が再試行する。
+Claude や GitHub の呼び出しが失敗したら、check run を「人の判断に回す」にしてエラーの内容を書く。SQS の再試行には回さない。やり直すときは check run の Re-run を使う。check run を作る前に失敗したとき（App の token が取れないなど）は、SQS が再試行する。
 
 ## コード
 
@@ -72,8 +74,9 @@ Claude や GitHub の呼び出しが失敗したら、check run を「人の確�
 |---|---|
 | `src/handler.ts` | Lambda の入口。SSM・GitHub App・Anthropic の client をつないで `worker.ts` に渡す |
 | `src/worker.ts` | 1 件の配信の処理。スキップの判定、check run とコメントの書き込み、エラーのときの扱い |
-| `src/delivery.ts` | webhook の中身から、レビューする PR とコミットを取り出す |
-| `src/gate.ts` | 設定の読み込み、事前の判定、Claude の呼び出しの順序 |
+| `src/delivery.ts` | webhook の中身から、判定する PR とコミットを取り出す |
+| `src/gate.ts` | 設定の読み込み、機械のチェック、Claude の呼び出しの順序 |
+| `src/checks/` | 機械のチェッカー（1 ファイル 1 チェッカー、`index.ts` に登録） |
 | `src/rules.ts` / `src/standard-rules.ts` | ルールの読み込みと合成 |
 | `src/review.ts` | Claude へのプロンプトと、構造化された応答 |
 | `src/verdict.ts` | 結論の決定、annotation とコメントの本文 |
