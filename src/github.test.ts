@@ -85,6 +85,7 @@ test("check runs: create, find by name and app, finish in chunks of 50", () =>
 
     await github.finishCheck(id, outcome(120));
     const [run] = fake.checkRuns;
+    assert.ok(run);
     assert.equal(run.updates, 3);
     assert.equal(run.annotations.length, 120);
     assert.equal(run.status, "completed");
@@ -96,7 +97,7 @@ test("finishCheck without annotations still completes the check run", () =>
   withFakes(async ({ github: fake }) => {
     const github = new GitHub("tok", "o", "r");
     await github.finishCheck(await github.startCheck("approve-gate", "head"), outcome(0));
-    assert.equal(fake.checkRuns[0].conclusion, "action_required");
+    assert.equal(fake.checkRuns[0]?.conclusion, "action_required");
   }));
 
 test("findComment only matches our marker posted by our app, across pages", () =>
@@ -117,6 +118,7 @@ test("upsertComment creates a comment, then edits it", () =>
     const github = new GitHub("tok", "o", "r");
     await github.upsertComment(3, null, "first");
     const [created] = fake.comments("o", "r", 3);
+    assert.ok(created);
     await github.upsertComment(3, created.id, "second");
     assert.deepEqual(
       fake.comments("o", "r", 3).map((c) => c.body),

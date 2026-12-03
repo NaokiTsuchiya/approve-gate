@@ -68,6 +68,7 @@ test("max-changed-lines reports once when the diff is over the limit", () => {
   const files = [{ filename: "a", additions: 3, deletions: 2 }];
   assert.equal(runChecks([rule("max-changed-lines", { max: 5 })], context(files)).length, 0);
   const [over] = runChecks([rule("max-changed-lines", { max: 4 })], context(files));
+  assert.ok(over);
   assert.equal(over.path, "");
   assert.match(over.message, /5 行/);
 });

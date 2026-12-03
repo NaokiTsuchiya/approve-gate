@@ -60,21 +60,21 @@ rules:
 test("locked rules cannot be disabled or overridden", () => {
   const { config } = parseRepoConfig("disable: [a]\noverride:\n  a: { severity: warning }\n");
   const { rules, warnings } = mergeRules([rule("a", { locked: true })], config);
-  assert.equal(rules[0].severity, "human");
+  assert.equal(rules[0]?.severity, "human");
   assert.equal(warnings.length, 2);
 });
 
 test("repo rules cannot shadow standard ids", () => {
   const { config } = parseRepoConfig("rules:\n  - id: a\n    severity: warning\n    description: x\n");
   const { rules, warnings } = mergeRules([rule("a")], config);
-  assert.equal(rules[0].source, "standard");
-  assert.match(warnings[0], /重なる/);
+  assert.equal(rules[0]?.source, "standard");
+  assert.match(String(warnings[0]), /重なる/);
 });
 
 test("standard rules are not mutated by overrides", () => {
   const standard = [rule("a")];
   mergeRules(standard, parseRepoConfig("override:\n  a: { severity: warning }\n").config);
-  assert.equal(standard[0].severity, "human");
+  assert.equal(standard[0]?.severity, "human");
 });
 
 test("parseRuleFile reads a check and validates its params", () => {
@@ -88,7 +88,7 @@ test("repository check rules with bad params are dropped with a warning", () => 
     "rules:\n  - id: m\n    severity: human\n    check: changed-paths\n    with: {}\n",
   );
   assert.equal(config.rules.length, 0);
-  assert.match(warnings[0], /rules\.m: check: changed-paths の with が不正/);
+  assert.match(String(warnings[0]), /rules\.m: check: changed-paths の with が不正/);
 });
 
 test("override.with merges into a check's params, but not for locked or non-check rules", () => {
@@ -112,6 +112,6 @@ test("override.with with bad params keeps the old params and warns", () => {
   const sized = rule("size", { severity: "human", check: { name: "max-changed-lines", params: { max: 10 } } });
   const { config } = parseRepoConfig("override:\n  size:\n    with: { max: 0 }\n");
   const merged = mergeRules([sized], config);
-  assert.deepEqual(merged.rules[0].check?.params, { max: 10 });
-  assert.match(merged.warnings[0], /override\.size/);
+  assert.deepEqual(merged.rules[0]?.check?.params, { max: 10 });
+  assert.match(String(merged.warnings[0]), /override\.size/);
 });

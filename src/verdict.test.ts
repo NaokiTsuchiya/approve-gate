@@ -17,7 +17,7 @@ test("no findings approves", () => {
 test("warning findings still approve but are annotated", () => {
   const outcome = decide({ ...base, findings: [finding("note")] });
   assert.equal(outcome.verdict, "approve");
-  assert.equal(outcome.annotations[0].annotation_level, "notice");
+  assert.equal(outcome.annotations[0]?.annotation_level, "notice");
 });
 
 test("human-severity findings and model doubts need a human", () => {

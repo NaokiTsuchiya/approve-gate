@@ -37,9 +37,11 @@ function isSeverity(value: unknown): value is Severity {
 }
 
 export function parseRuleFile(text: string): Omit<Rule, "source"> {
-  const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text);
+  const match = /^---\n(?<front>[\s\S]*?)\n---\n?(?<body>[\s\S]*)$/.exec(text)?.groups as
+    | { front: string; body: string }
+    | undefined;
   if (!match) throw new Error("rule file has no front matter");
-  const meta = parseYaml(match[1]) as Record<string, unknown>;
+  const meta = (parseYaml(match.front) ?? {}) as Record<string, unknown>;
   if (typeof meta.id !== "string" || meta.id === "") throw new Error("rule has no id");
   if (!isSeverity(meta.severity)) throw new Error(`rule ${meta.id} has an invalid severity`);
   return {
@@ -47,7 +49,7 @@ export function parseRuleFile(text: string): Omit<Rule, "source"> {
     title: typeof meta.title === "string" ? meta.title : meta.id,
     severity: meta.severity,
     locked: meta.locked === true,
-    body: match[2].trim(),
+    body: match.body.trim(),
     ...(meta.check === undefined ? {} : { check: parseCheck(meta.check, meta.with) }),
   };
 }

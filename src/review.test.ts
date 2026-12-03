@@ -54,11 +54,12 @@ test("review sends the rules as a cached system prompt and asks for structured o
     assert.deepEqual(result.findings, []);
     assert.equal(result.costUsd, 0.18);
     const [request] = anthropic.requests;
+    assert.ok(request);
     assert.equal(request.model, "claude-opus-5-5");
     assert.deepEqual(request.output_config?.effort, "medium");
     assert.equal(request.output_config?.format?.type, "json_schema");
     assert.ok(Array.isArray(request.system));
-    assert.deepEqual((request.system as { cache_control?: unknown }[])[0].cache_control, { type: "ephemeral" });
+    assert.deepEqual((request.system as { cache_control?: unknown }[])[0]?.cache_control, { type: "ephemeral" });
   }));
 
 test("review returns the findings the model reports", () =>

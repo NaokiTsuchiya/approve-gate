@@ -14,7 +14,7 @@ async function toRequest(incoming: IncomingMessage): Promise<Request> {
   return new Request(new URL(incoming.url ?? "/", "http://fake"), {
     method,
     headers,
-    body: method === "GET" || method === "HEAD" ? undefined : Buffer.concat(chunks),
+    body: method === "GET" || method === "HEAD" ? null : Buffer.concat(chunks),
   });
 }
 

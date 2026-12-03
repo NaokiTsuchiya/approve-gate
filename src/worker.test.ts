@@ -71,14 +71,14 @@ test("a clean PR gets a successful check run and no comment", async () => {
   const { deps, events, finished, comments } = setup();
   assert.deepEqual(await processJob(job, deps), { verdict: "approve", costUsd: 0.2 });
   assert.deepEqual(events, ["start", "finish", "approve head"]);
-  assert.equal(finished[0].conclusion, "success");
+  assert.equal(finished[0]?.conclusion, "success");
   assert.equal(comments.length, 0);
 });
 
 test("a failed approval is logged and leaves the check run as it is", async () => {
   const { deps, finished, logs } = setup({ failApprove: true });
   assert.deepEqual(await processJob(job, deps), { verdict: "approve", costUsd: 0.2 });
-  assert.equal(finished[0].conclusion, "success");
+  assert.equal(finished[0]?.conclusion, "success");
   assert.match(String(logs.find((l) => "approveError" in l)?.approveError), /approve failed/);
 });
 
@@ -92,15 +92,15 @@ test("findings are reported on the check run and as a comment", async () => {
     }),
   });
   assert.deepEqual(await processJob(job, deps), { verdict: "needs_human", costUsd: 0.2 });
-  assert.equal(finished[0].conclusion, "action_required");
+  assert.equal(finished[0]?.conclusion, "action_required");
   assert.equal(comments.length, 1);
-  assert.equal(comments[0].existing, null);
+  assert.equal(comments[0]?.existing, null);
 });
 
 test("an existing comment is updated even when the PR is now clean", async () => {
   const { deps, comments } = setup({ existingComment: 11 });
   await processJob(job, deps);
-  assert.equal(comments[0].existing, 11);
+  assert.equal(comments[0]?.existing, 11);
 });
 
 test("superseded heads and duplicate deliveries do not create check runs", async () => {
@@ -128,8 +128,8 @@ test("a failing review closes the check run as needing a human instead of retryi
     },
   });
   assert.deepEqual(await processJob(job, deps), { error: "credit balance is too low" });
-  assert.equal(finished[0].conclusion, "action_required");
-  assert.match(finished[0].summary, /credit balance is too low/);
+  assert.equal(finished[0]?.conclusion, "action_required");
+  assert.match(finished[0]?.summary, /credit balance is too low/);
   assert.equal(comments.length, 1);
 });
 

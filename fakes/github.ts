@@ -64,7 +64,7 @@ interface RouteContext {
 interface Route {
   method: string;
   pattern: RegExp;
-  handle: (match: RegExpExecArray, ctx: RouteContext) => Response;
+  handle: (match: readonly [string, string], ctx: RouteContext) => Response;
 }
 
 const json = (value: unknown, status = 200) =>
@@ -133,10 +133,10 @@ export class FakeGitHub {
       path: `${path}${url.search}`,
       authorization: request.headers.get("authorization"),
     });
-    const failure = this.failures.findIndex((f) => f.match.test(route_));
-    if (failure >= 0) {
-      const [{ status }] = this.failures.splice(failure, 1);
-      return json({ message: "injected failure" }, status);
+    const failure = this.failures.find((f) => f.match.test(route_));
+    if (failure) {
+      this.failures.splice(this.failures.indexOf(failure), 1);
+      return json({ message: "injected failure" }, failure.status);
     }
     const body = request.method === "GET" ? undefined : await request.json().catch(() => undefined);
 
@@ -149,12 +149,12 @@ export class FakeGitHub {
 
     const scoped = /^\/repos\/([^/]+)\/([^/]+)(\/.*)$/.exec(path);
     if (!scoped) return notFound();
-    const [, owner, name, rest] = scoped;
+    const [, owner, name, rest] = scoped as unknown as [string, string, string, string];
     const ctx: RouteContext = { owner, name, repo: this.repo(owner, name), url, body };
     for (const route of this.routes) {
       if (route.method !== request.method) continue;
       const match = route.pattern.exec(rest);
-      if (match) return route.handle(match, ctx);
+      if (match) return route.handle(match as unknown as [string, string], ctx);
     }
     return notFound();
   }

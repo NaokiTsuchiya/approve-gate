@@ -43,7 +43,7 @@ export class GitHub {
         "user-agent": "approve-gate",
         ...(body ? { "content-type": "application/json" } : {}),
       },
-      body: body ? JSON.stringify(body) : undefined,
+      body: body ? JSON.stringify(body) : null,
     });
     if (!response.ok && !(allowMissing && response.status === 404)) {
       throw new Error(`GitHub ${method} ${path}: ${response.status} ${await response.text()}`);
