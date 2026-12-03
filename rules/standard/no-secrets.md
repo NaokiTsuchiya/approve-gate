@@ -1,7 +1,7 @@
 ---
 id: no-secrets
 title: 秘密値をコミットしない
-severity: blocking
+severity: human
 locked: true
 ---
 API キー、パスワード、秘密鍵、トークン、接続文字列などの秘密値を、コード・設定・テストのフィクスチャに直接書かない。

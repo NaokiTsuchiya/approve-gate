@@ -14,6 +14,7 @@ interface FakeOptions {
   existingComment?: number | null;
   review?: () => Promise<ReviewResult>;
   failComments?: boolean;
+  failApprove?: boolean;
 }
 
 function setup(options: FakeOptions = {}) {
@@ -50,13 +51,17 @@ function setup(options: FakeOptions = {}) {
     upsertComment: async (_number, existing, body) => {
       comments.push({ existing, body });
     },
+    approve: async (_number, headSha) => {
+      if (options.failApprove) throw new Error("approve failed");
+      events.push(`approve ${headSha}`);
+    },
   };
   const logs: Record<string, unknown>[] = [];
   const deps: WorkerDeps = {
     appId: 42,
     github: async () => github,
     review: options.review ?? (async () => ({ summary: "ok", findings: [], needsHumanReason: null, costUsd: 0.2 })),
-    standardRules: () => [{ id: "s", title: "S", severity: "blocking", locked: false, body: "", source: "standard" }],
+    standardRules: () => [{ id: "s", title: "S", severity: "human", locked: false, body: "", source: "standard" }],
     log: (entry) => logs.push(entry),
   };
   return { deps, events, finished, comments, logs };
@@ -65,9 +70,16 @@ function setup(options: FakeOptions = {}) {
 test("a clean PR gets a successful check run and no comment", async () => {
   const { deps, events, finished, comments } = setup();
   assert.deepEqual(await processJob(job, deps), { verdict: "approve", costUsd: 0.2 });
-  assert.deepEqual(events, ["start", "finish"]);
+  assert.deepEqual(events, ["start", "finish", "approve head"]);
   assert.equal(finished[0].conclusion, "success");
   assert.equal(comments.length, 0);
+});
+
+test("a failed approval is logged and leaves the check run as it is", async () => {
+  const { deps, finished, logs } = setup({ failApprove: true });
+  assert.deepEqual(await processJob(job, deps), { verdict: "approve", costUsd: 0.2 });
+  assert.equal(finished[0].conclusion, "success");
+  assert.match(String(logs.find((l) => "approveError" in l)?.approveError), /approve failed/);
 });
 
 test("findings are reported on the check run and as a comment", async () => {
@@ -79,8 +91,8 @@ test("findings are reported on the check run and as a comment", async () => {
       costUsd: 0.2,
     }),
   });
-  assert.deepEqual(await processJob(job, deps), { verdict: "request_changes", costUsd: 0.2 });
-  assert.equal(finished[0].conclusion, "failure");
+  assert.deepEqual(await processJob(job, deps), { verdict: "needs_human", costUsd: 0.2 });
+  assert.equal(finished[0].conclusion, "action_required");
   assert.equal(comments.length, 1);
   assert.equal(comments[0].existing, null);
 });
@@ -106,7 +118,7 @@ test("superseded heads and duplicate deliveries do not create check runs", async
 test("a re-run reviews again even when a check run exists", async () => {
   const { deps, events } = setup({ hasCheck: true });
   assert.ok("verdict" in (await processJob({ ...job, rerun: true }, deps)));
-  assert.deepEqual(events, ["start", "finish"]);
+  assert.deepEqual(events, ["start", "finish", "approve head"]);
 });
 
 test("a failing review closes the check run as needing a human instead of retrying", async () => {

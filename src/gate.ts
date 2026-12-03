@@ -1,17 +1,8 @@
+import { runChecks } from "./checks/index.ts";
 import type { PullRequest } from "./github.ts";
 import type { PullRequestContext, ReviewResult } from "./review.ts";
 import { mergeRules, parseRepoConfig, type Rule } from "./rules.ts";
-import {
-  type ChangedFile,
-  changedLines,
-  decide,
-  GATE_CONFIG_PATH,
-  humanOutcome,
-  type Outcome,
-  touchesGateConfig,
-} from "./verdict.ts";
-
-export const DEFAULT_MAX_DIFF_LINES = 1500;
+import { type ChangedFile, decide, GATE_CONFIG_PATH, type Outcome } from "./verdict.ts";
 
 export interface GateDeps {
   files(): Promise<ChangedFile[]>;
@@ -32,8 +23,8 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       outcome: {
         verdict: "needs_human",
         conclusion: "neutral",
-        title: "draft はレビューしない",
-        summary: "Ready for review にするとレビューする。",
+        title: "draft は判定しない",
+        summary: "Ready for review にすると判定する。",
         annotations: [],
       },
     };
@@ -46,36 +37,40 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     standard = deps.standardRules("standard") ?? [];
   }
   const ruleSet = mergeRules(standard, config);
-  const allWarnings = [...warnings, ...ruleSet.warnings];
+  const ruleWarnings = [...warnings, ...ruleSet.warnings];
+  const severityOf = new Map(ruleSet.rules.map((rule) => [rule.id, rule.severity]));
 
-  const files = await deps.files();
-  const lines = changedLines(files);
-  const limit = config.maxDiffLines ?? DEFAULT_MAX_DIFF_LINES;
-  if (lines > limit) {
-    return {
-      costUsd: 0,
-      outcome: humanOutcome(`差分が ${lines} 行あり、自動レビューの上限（${limit} 行）を超えている。`, allWarnings),
-    };
-  }
-
-  const result = await deps.review(ruleSet.rules, {
+  const context: PullRequestContext = {
     repository,
     number: pr.number,
     title: pr.title,
     body: pr.body ?? "",
     author: pr.user.login,
     baseRef: pr.base.ref,
-    files,
-  });
+    files: await deps.files(),
+  };
 
-  const forced = touchesGateConfig(files).length > 0 ? [`gate の設定（${GATE_CONFIG_PATH}）を変えている`] : [];
+  const checked = runChecks(ruleSet.rules, context);
+  const decisive = checked.some((f) => severityOf.get(f.rule_id) !== "warning");
+  const modelRules = ruleSet.rules.filter((rule) => !rule.check);
+
+  if (decisive || modelRules.length === 0) {
+    const summary = decisive
+      ? "機械のチェックで人に委ねることが決まったので、Claude には判定させていない。"
+      : "機械のチェックだけで判定した。";
+    return {
+      costUsd: 0,
+      outcome: decide({ rules: ruleSet.rules, findings: checked, summary, humanReason: null, ruleWarnings }),
+    };
+  }
+
+  const result = await deps.review(modelRules, context);
   const outcome = decide({
     rules: ruleSet.rules,
-    findings: result.findings,
-    modelSummary: result.summary,
-    modelHumanReason: result.needsHumanReason,
-    forcedHumanReasons: forced,
-    ruleWarnings: allWarnings,
+    findings: [...checked, ...result.findings.map((f) => ({ ...f, source: "model" as const }))],
+    summary: result.summary,
+    humanReason: result.needsHumanReason,
+    ruleWarnings,
   });
   return { costUsd: result.costUsd, outcome };
 }

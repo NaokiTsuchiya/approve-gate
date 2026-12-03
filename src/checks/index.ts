@@ -1,0 +1,44 @@
+import type { Rule } from "../rules.ts";
+import type { Finding } from "../verdict.ts";
+import { addedPattern } from "./added-pattern.ts";
+import { changedPaths } from "./changed-paths.ts";
+import type { CheckContext, Checker } from "./checker.ts";
+import { maxChangedLines } from "./max-changed-lines.ts";
+
+export type { CheckContext } from "./checker.ts";
+
+// biome-ignore lint/suspicious/noExplicitAny: each checker validates its own params before run
+const CHECKERS: Checker<any>[] = [changedPaths, addedPattern, maxChangedLines];
+
+const byName = new Map(CHECKERS.map((checker) => [checker.name, checker]));
+
+export function checkerNames(): string[] {
+  return [...byName.keys()];
+}
+
+export function parseCheck(name: unknown, params: unknown): { name: string; params: unknown } {
+  if (typeof name !== "string") throw new Error("check の名前がない");
+  const checker = byName.get(name);
+  if (!checker) throw new Error(`check: ${name} というチェッカーはない（${checkerNames().join(", ")}）`);
+  const parsed = checker.params.safeParse(params ?? {});
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((issue) => `${issue.path.join(".") || "with"}: ${issue.message}`);
+    throw new Error(`check: ${name} の with が不正（${issues.join("; ")}）`);
+  }
+  return { name, params: parsed.data };
+}
+
+export function runChecks(rules: Rule[], context: CheckContext): Finding[] {
+  return rules.flatMap((rule) => {
+    if (!rule.check) return [];
+    const checker = byName.get(rule.check.name);
+    if (!checker) return [];
+    return checker.run(rule.check.params, context).map((hit) => ({
+      rule_id: rule.id,
+      path: hit.path,
+      line: hit.line,
+      message: hit.message,
+      source: "check" as const,
+    }));
+  });
+}

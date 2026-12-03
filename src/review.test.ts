@@ -36,7 +36,7 @@ test("cost counts cache reads and writes separately", () => {
   assert.equal(costUsd(usage), 4 + 2 + 0.2);
 });
 
-const rules: Rule[] = [{ id: "r1", title: "T", severity: "blocking", locked: false, body: "B", source: "standard" }];
+const rules: Rule[] = [{ id: "r1", title: "T", severity: "human", locked: false, body: "B", source: "standard" }];
 const context: PullRequestContext = {
   repository: "o/r",
   number: 1,

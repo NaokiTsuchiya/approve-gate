@@ -1,6 +1,7 @@
 import { parse as parseYaml } from "yaml";
+import { parseCheck } from "./checks/index.ts";
 
-export type Severity = "blocking" | "human" | "warning";
+export type Severity = "human" | "warning";
 
 export interface Rule {
   id: string;
@@ -9,14 +10,19 @@ export interface Rule {
   locked: boolean;
   body: string;
   source: "standard" | "repository";
+  check?: CheckSpec;
+}
+
+export interface CheckSpec {
+  name: string;
+  params: unknown;
 }
 
 export interface RepoConfig {
   extends: string;
   rules: Rule[];
-  override: Record<string, { severity?: Severity }>;
+  override: Record<string, { severity?: Severity; with?: unknown }>;
   disable: string[];
-  maxDiffLines?: number;
 }
 
 export interface RuleSet {
@@ -24,7 +30,7 @@ export interface RuleSet {
   warnings: string[];
 }
 
-const SEVERITIES: readonly Severity[] = ["blocking", "human", "warning"];
+const SEVERITIES: readonly Severity[] = ["human", "warning"];
 
 function isSeverity(value: unknown): value is Severity {
   return typeof value === "string" && (SEVERITIES as readonly string[]).includes(value);
@@ -42,6 +48,7 @@ export function parseRuleFile(text: string): Omit<Rule, "source"> {
     severity: meta.severity,
     locked: meta.locked === true,
     body: match[2].trim(),
+    ...(meta.check === undefined ? {} : { check: parseCheck(meta.check, meta.with) }),
   };
 }
 
@@ -55,8 +62,20 @@ export function parseRepoConfig(text: string | null): { config: RepoConfig; warn
 
   if (Array.isArray(raw.rules)) {
     for (const entry of raw.rules as Record<string, unknown>[]) {
-      if (typeof entry?.id !== "string" || typeof entry.description !== "string" || !isSeverity(entry.severity)) {
+      const hasCheck = entry?.check !== undefined;
+      if (
+        typeof entry?.id !== "string" ||
+        (typeof entry.description !== "string" && !hasCheck) ||
+        !isSeverity(entry.severity)
+      ) {
         warnings.push(`rules の項目を読めない: ${JSON.stringify(entry)}`);
+        continue;
+      }
+      let check: CheckSpec | undefined;
+      try {
+        check = hasCheck ? parseCheck(entry.check, entry.with) : undefined;
+      } catch (error) {
+        warnings.push(`rules.${entry.id}: ${(error as Error).message}`);
         continue;
       }
       config.rules.push({
@@ -64,27 +83,33 @@ export function parseRepoConfig(text: string | null): { config: RepoConfig; warn
         title: typeof entry.title === "string" ? entry.title : entry.id,
         severity: entry.severity,
         locked: false,
-        body: entry.description.trim(),
+        body: typeof entry.description === "string" ? entry.description.trim() : "",
         source: "repository",
+        ...(check ? { check } : {}),
       });
     }
   }
 
   if (raw.override && typeof raw.override === "object") {
     for (const [id, value] of Object.entries(raw.override as Record<string, Record<string, unknown>>)) {
-      if (!isSeverity(value?.severity)) {
+      if (value?.severity !== undefined && !isSeverity(value.severity)) {
         warnings.push(`override.${id} の severity が不正`);
         continue;
       }
-      config.override[id] = { severity: value.severity };
+      if (value?.severity === undefined && value?.with === undefined) {
+        warnings.push(`override.${id} に severity も with もない`);
+        continue;
+      }
+      config.override[id] = {
+        ...(value.severity === undefined ? {} : { severity: value.severity as Severity }),
+        ...(value.with === undefined ? {} : { with: value.with }),
+      };
     }
   }
 
   if (Array.isArray(raw.disable)) {
     config.disable = raw.disable.filter((id): id is string => typeof id === "string");
   }
-
-  if (typeof raw.max_diff_lines === "number") config.maxDiffLines = raw.max_diff_lines;
 
   return { config, warnings };
 }
@@ -100,11 +125,23 @@ export function mergeRules(standard: Rule[], config: RepoConfig): RuleSet {
     else byId.delete(id);
   }
 
-  for (const [id, { severity }] of Object.entries(config.override)) {
+  for (const [id, { severity, with: params }] of Object.entries(config.override)) {
     const rule = byId.get(id);
     if (!rule) warnings.push(`override: ${id} は有効なルールにない`);
     else if (rule.locked) warnings.push(`override: ${id} は locked なので変えられない`);
-    else if (severity) rule.severity = severity;
+    else {
+      if (severity) rule.severity = severity;
+      if (params !== undefined) {
+        if (!rule.check) warnings.push(`override: ${id} は check のルールではないので with を変えられない`);
+        else {
+          try {
+            rule.check = parseCheck(rule.check.name, mergeParams(rule.check.params, params));
+          } catch (error) {
+            warnings.push(`override.${id}: ${(error as Error).message}`);
+          }
+        }
+      }
+    }
   }
 
   for (const rule of config.rules) {
@@ -113,4 +150,10 @@ export function mergeRules(standard: Rule[], config: RepoConfig): RuleSet {
   }
 
   return { rules: [...byId.values()], warnings };
+}
+
+function mergeParams(base: unknown, patch: unknown): unknown {
+  const isObject = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  return isObject(base) && isObject(patch) ? { ...base, ...patch } : patch;
 }

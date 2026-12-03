@@ -129,10 +129,10 @@ const readme: FakeFile = {
   patch: "@@ -1 +1 @@\n-# approve-gtae\n+# approve-gate",
 };
 
-async function stubPullRequest(number: number, headSha: string): Promise<void> {
+async function stubPullRequest(number: number, headSha: string, files: FakeFile[]): Promise<void> {
   const stubs = [
     { request: { method: "GET", urlPath: `${REPO_PATH}/pulls/${number}` }, response: pullRequest(number, headSha) },
-    { request: { method: "GET", urlPath: `${REPO_PATH}/pulls/${number}/files` }, response: [readme] },
+    { request: { method: "GET", urlPath: `${REPO_PATH}/pulls/${number}/files` }, response: files },
     {
       request: {
         method: "POST",
@@ -149,8 +149,12 @@ async function stubPullRequest(number: number, headSha: string): Promise<void> {
 }
 
 async function openPullRequest(number: number, ...scenarios: Scenario[]): Promise<void> {
+  await openPullRequestWith(number, [readme], ...scenarios);
+}
+
+async function openPullRequestWith(number: number, files: FakeFile[], ...scenarios: Scenario[]): Promise<void> {
   const headSha = `head-${number}-${Date.now()}`;
-  await stubPullRequest(number, headSha);
+  await stubPullRequest(number, headSha, files);
   if (scenarios.length) await call(ANTHROPIC, "/_control/scenarios", scenarios);
   await sqs.send(
     new SendMessageCommand({
@@ -204,10 +208,12 @@ test("a clean review passes the check without a comment", async () => {
   assert.equal((await completedCheck(1)).conclusion, "success");
   const [created] = await githubRequests("POST", `${REPO_PATH}/check-runs`);
   assert.equal((JSON.parse(created.body) as { name: string }).name, "approve-gate");
+  const [review] = await githubRequests("POST", `${REPO_PATH}/pulls/1/reviews`);
+  assert.equal((JSON.parse(review.body) as { event: string }).event, "APPROVE");
   assert.deepEqual(await comments(1), []);
 });
 
-test("a blocking finding fails the check and comments on the pull request", async () => {
+test("a finding hands the PR to a human and comments on it", async () => {
   await openPullRequest(2, {
     kind: "review",
     review: {
@@ -217,8 +223,9 @@ test("a blocking finding fails the check and comments on the pull request", asyn
     },
   });
   const check = await completedCheck(2);
-  assert.equal(check.conclusion, "failure");
+  assert.equal(check.conclusion, "action_required");
   assert.equal(check.output?.annotations?.length, 1);
+  assert.deepEqual(await githubRequests("POST", `${REPO_PATH}/pulls/2/reviews`), []);
   const [comment] = await comments(2);
   assert.match(comment, /<!-- approve-gate -->/);
   assert.match(comment, /API キーが書かれている/);
@@ -227,4 +234,23 @@ test("a blocking finding fails the check and comments on the pull request", asyn
 test("an API error leaves the decision to a human", async () => {
   await openPullRequest(3, { kind: "error", status: 529, type: "overloaded_error", message: "Overloaded" });
   assert.equal((await completedCheck(3)).conclusion, "action_required");
+});
+
+test("a check that hands the PR to a human skips Claude", async () => {
+  const before = ((await (await call(ANTHROPIC, "/_control/requests")).json()) as unknown[]).length;
+  await openPullRequestWith(4, [
+    {
+      filename: "deploy/key.pem",
+      status: "added",
+      additions: 1,
+      deletions: 0,
+      changes: 1,
+      patch: "@@ -0,0 +1 @@\n+-----BEGIN OPENSSH PRIVATE KEY-----",
+    },
+  ]);
+  const check = await completedCheck(4);
+  assert.equal(check.conclusion, "action_required");
+  assert.match(check.output?.summary ?? "", /known-secret-formats/);
+  const after = ((await (await call(ANTHROPIC, "/_control/requests")).json()) as unknown[]).length;
+  assert.equal(after, before);
 });

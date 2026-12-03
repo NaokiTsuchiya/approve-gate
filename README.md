@@ -1,41 +1,81 @@
 # approve-gate
 
-Claude で pull request の差分をレビューし、GitHub App 名義の check run（`approve-gate`）で判定を返す。全体像は [docs/architecture.md](docs/architecture.md)、設計の判断は `NaokiTsuchiya/infra` の ADR-0043。
+pull request を自動で承認してよいかを、ルールに照らして判定する GitHub App。形で決まるルールはコードで、意味を読む必要があるルールは Claude で確かめ、App 名義の check run（`approve-gate`）で結果を返す。全体像は [docs/architecture.md](docs/architecture.md)、設計の判断は `NaokiTsuchiya/infra` の ADR-0043。
+
+## 役割
+
+「この PR は、人が見なくてもマージしてよいか」だけを決める。ルールは「人に委ねる理由になるリスク」の一覧で、どれにも当てはまらなければ低リスクとして App が approve する。コードの良し悪しの指摘や修正の提案はしない（レビューエージェントの役目で、gate には持たせない）。
+
+CI の完了は待たない。gate は「人が見なくてよいか」、CI は「壊れていないか」を見るので、両方を required にしてマージの条件にする。approve は commit に付くので、push すれば ruleset の「push で approve を外す」設定で外れる。
 
 ## 判定
 
 | 判定 | check run の結論 | 条件 |
 |---|---|---|
-| 承認 | `success` | 指摘なし、または `warning` の指摘だけ |
-| 修正が必要 | `failure` | `blocking` のルールに反している |
-| 人の確認が必要 | `action_required` | `human` のルールに反している、モデルが判断できない、gate の設定を変えている、差分が上限を超えている、gate がエラーで止まった（API のクレジット切れを含む） |
-| — | `neutral` | draft（Ready for review でレビューする） |
+| 承認 | `success`（App が approve のレビューを付ける） | 当てはまるルールがない、または `warning` のルールだけ |
+| 人に委ねる | `action_required` | `human` のルールに当てはまる、Claude が判断できない、gate がエラーで止まった（API のクレジット切れを含む） |
+| — | `neutral` | draft（Ready for review で判定する） |
 
-ルールの重さはモデルではなくルールの定義で決まる。モデルが返すのは「どのルールに反しているか」だけ。
+gate は承認するかどうかを決めるだけで、直し方は求めない。ルールの重さはルールの定義で決まり、Claude が返すのは「どのルールに反しているか」だけ。
 
 ## ルール
 
-標準ルールは `rules/<セット名>/*.md`（front matter に `id` / `title` / `severity` / `locked`）。
+標準ルールは `rules/<セット名>/*.md`（front matter に `id` / `title` / `severity` / `locked`、機械で確かめるルールは `check` / `with`）。
 
-各リポジトリは `.github/approve-gate.yml` で上書きする。gate はこのファイルを **PR の base** から読むので、PR が自分に効くルールを変えることはできない。このファイルを変える PR は必ず人の確認になる。
+ルールは 2 種類ある。
+
+- **機械のチェック**（`check` あり）: `src/checks/` のチェッカーがコードで判定する。Claude には渡さない
+- **Claude の判定**（`check` なし）: 本文をプロンプトに入れ、Claude が差分を読んで判定する
+
+```markdown
+---
+id: known-secret-formats
+severity: human
+locked: true
+check: added-pattern
+with:
+  patterns: ["-----BEGIN [A-Z ]*PRIVATE KEY-----"]
+---
+説明（check run とドキュメントのため）
+```
+
+| チェッカー | `with` | 反している条件 |
+|---|---|---|
+| `changed-paths` | `paths`（glob の配列）、`message` | glob に合うファイルを変えている（リネーム元も見る） |
+| `added-pattern` | `patterns`（正規表現の配列）、`paths`（絞り込み）、`message` | 追加した行が正規表現に合う。行ごとに annotation を付ける |
+| `max-changed-lines` | `max` | 追加と削除の行数の合計が `max` を超える |
+
+機械のチェックで `human` のルールに当てはまれば、Claude は呼ばない（結論が承認でないと決まっているので、費用をかけない）。Claude の判定のルールが 1 つもない場合も呼ばない。
+
+チェッカーを足すときは、`src/checks/` に `defineChecker({ name, params, run })` のファイルを作り、`src/checks/index.ts` の一覧に足す。`params` は zod のスキーマで、ルールの `with` を読み込みの時点で検証する（標準ルールが不正なら起動時に落ち、リポジトリのルールが不正なら警告を出してそのルールを外す）。`run` は差分と PR の情報だけから結果を返す純粋関数にする。
+
+各リポジトリは `.github/approve-gate.yml` で上書きする。gate はこのファイルを **PR の base** から読むので、PR が自分に効くルールを変えることはできない。このファイルを変える PR は必ず人に委ねる（`gate-config-change`）。
 
 ```yaml
 extends: standard
-max_diff_lines: 1500
 disable:
   - tests-for-logic
 override:
   description-matches-diff:
     severity: warning
+  diff-size:
+    with:
+      max: 3000
 rules:
   - id: adr-for-design-change
     title: 設計の変更には ADR がある
     severity: human
     description: |
       CI の構成、認証の方式、root の分け方を変える PR には、docs/adr/ の追加か更新がある。
+  - id: migrations
+    title: マイグレーションは人が見る
+    severity: human
+    check: changed-paths
+    with:
+      paths: ["db/migrations/**"]
 ```
 
-`locked: true` の標準ルールは `disable` も `override` もできない（無視して check run に警告を出す）。標準ルールと同じ `id` のルールは足せない。
+`override` では `severity` と、機械のチェックの `with`（指定したキーだけ上書き）を変えられる。`locked: true` の標準ルールは `disable` も `override` もできない（無視して check run に警告を出す）。標準ルールと同じ `id` のルールは足せない。
 
 ## 実行環境
 
@@ -51,9 +91,9 @@ EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm 
 | `GITHUB_API_URL` | GitHub API の URL（既定 `https://api.github.com`。e2e で偽物に向ける） |
 | `ANTHROPIC_BASE_URL` | Anthropic API の URL（SDK が読む。e2e で偽物に向ける） |
 
-API の利用額の上限は Anthropic 側（前払いのクレジットと Console のワークスペースの上限）で決める。超えると API がエラーを返し、gate は人の確認にする。
+API の利用額の上限は Anthropic 側（前払いのクレジットと Console のワークスペースの上限）で決める。超えると API がエラーを返し、gate は人に委ねる。
 
-同じ PR への連続した push では、PR の最新でなくなったコミットはレビューしない。同じコミットに approve-gate の check run がすでにあればレビューしない（check run の Re-run は除く）。
+同じ PR への連続した push では、PR の最新でなくなったコミットは判定しない。同じコミットに approve-gate の check run がすでにあれば判定しない（check run の Re-run は除く）。
 
 App の権限: Checks (write)、Pull requests (write、PR へのコメント)、Contents (read)。購読するイベント: Pull request、Check run。
 

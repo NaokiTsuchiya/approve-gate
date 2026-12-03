@@ -32,8 +32,8 @@ test("the fake's shapes satisfy what the client reads", () => {
 });
 
 const outcome = (annotations: number): Outcome => ({
-  verdict: "request_changes",
-  conclusion: "failure",
+  verdict: "needs_human",
+  conclusion: "action_required",
   title: "t",
   summary: "s".repeat(70_000),
   annotations: Array.from(
@@ -42,7 +42,7 @@ const outcome = (annotations: number): Outcome => ({
       path: "a.ts",
       start_line: i + 1,
       end_line: i + 1,
-      annotation_level: "failure",
+      annotation_level: "warning",
       title: "x",
       message: "m",
     }),
@@ -88,7 +88,7 @@ test("check runs: create, find by name and app, finish in chunks of 50", () =>
     assert.equal(run.updates, 3);
     assert.equal(run.annotations.length, 120);
     assert.equal(run.status, "completed");
-    assert.equal(run.conclusion, "failure");
+    assert.equal(run.conclusion, "action_required");
     assert.equal(run.output.summary?.length, 65_000);
   }));
 
@@ -96,7 +96,7 @@ test("finishCheck without annotations still completes the check run", () =>
   withFakes(async ({ github: fake }) => {
     const github = new GitHub("tok", "o", "r");
     await github.finishCheck(await github.startCheck("approve-gate", "head"), outcome(0));
-    assert.equal(fake.checkRuns[0].conclusion, "failure");
+    assert.equal(fake.checkRuns[0].conclusion, "action_required");
   }));
 
 test("findComment only matches our marker posted by our app, across pages", () =>
@@ -131,4 +131,10 @@ test("errors are raised with the status, except a missing file", () =>
     await assert.rejects(github.finishCheck(12345, outcome(0)), /404/);
     fake.failNext(/^GET \/repos\/o\/r\/pulls\/3\/files$/, 502);
     await assert.rejects(github.files(3), /502/);
+  }));
+
+test("approve submits an approving review on the given commit", () =>
+  withFakes(async ({ github: fake }) => {
+    await new GitHub("tok", "o", "r").approve(3, "head", "ok");
+    assert.deepEqual(fake.reviews("o", "r", 3), [{ commit_id: "head", event: "APPROVE", body: "ok" }]);
   }));
