@@ -69,3 +69,13 @@ jobs:
       - run: pnpm run e2e
       - if: failure()
         run: docker compose -f e2e/compose.yaml logs
+
+  ci-ok:
+    if: always()
+    needs: [test, mutation, audit, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions: {}
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1
