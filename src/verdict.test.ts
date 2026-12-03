@@ -1,7 +1,15 @@
-import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COMMENT_MARKER, changedLines, commentBody, decide, shouldComment, touchesGateConfig, type Finding } from "./verdict.ts";
+import { test } from "node:test";
 import type { Rule } from "./rules.ts";
+import {
+  COMMENT_MARKER,
+  changedLines,
+  commentBody,
+  decide,
+  type Finding,
+  shouldComment,
+  touchesGateConfig,
+} from "./verdict.ts";
 
 const rules: Rule[] = [
   { id: "block", title: "Block", severity: "blocking", locked: false, body: "", source: "standard" },

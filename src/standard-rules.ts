@@ -9,9 +9,14 @@ export function loadStandardRules(rulesDir: string, set: string): Rule[] | null 
   const dir = join(rulesDir, set);
   let names: string[];
   try {
-    names = readdirSync(dir).filter((name) => name.endsWith(".md")).sort();
+    names = readdirSync(dir)
+      .filter((name) => name.endsWith(".md"))
+      .sort();
   } catch {
     return null;
   }
-  return names.map((name) => ({ ...parseRuleFile(readFileSync(join(dir, name), "utf8")), source: "standard" as const }));
+  return names.map((name) => ({
+    ...parseRuleFile(readFileSync(join(dir, name), "utf8")),
+    source: "standard" as const,
+  }));
 }

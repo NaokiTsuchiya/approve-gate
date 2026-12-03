@@ -20,15 +20,22 @@ export class GitHub {
   private readonly token: string;
   private readonly owner: string;
   private readonly repo: string;
+  private readonly fetch: typeof fetch;
 
-  constructor(token: string, owner: string, repo: string) {
+  constructor(token: string, owner: string, repo: string, fetchImpl: typeof fetch = fetch) {
     this.token = token;
     this.owner = owner;
     this.repo = repo;
+    this.fetch = fetchImpl;
   }
 
-  private async request(method: string, path: string, body?: unknown, accept = "application/vnd.github+json"): Promise<Response> {
-    const response = await fetch(`${API}/repos/${this.owner}/${this.repo}${path}`, {
+  private async request(
+    method: string,
+    path: string,
+    body?: unknown,
+    accept = "application/vnd.github+json",
+  ): Promise<Response> {
+    const response = await this.fetch(`${API}/repos/${this.owner}/${this.repo}${path}`, {
       method,
       headers: {
         authorization: `Bearer ${this.token}`,
@@ -63,12 +70,20 @@ export class GitHub {
   }
 
   async fileAt(path: string, ref: string): Promise<string | null> {
-    const response = await this.request("GET", `/contents/${path}?ref=${encodeURIComponent(ref)}`, undefined, "application/vnd.github.raw+json");
+    const response = await this.request(
+      "GET",
+      `/contents/${path}?ref=${encodeURIComponent(ref)}`,
+      undefined,
+      "application/vnd.github.raw+json",
+    );
     return response.status === 404 ? null : await response.text();
   }
 
   async hasCheck(name: string, headSha: string, appId: number): Promise<boolean> {
-    const response = await this.request("GET", `/commits/${headSha}/check-runs?check_name=${encodeURIComponent(name)}&app_id=${appId}&per_page=1`);
+    const response = await this.request(
+      "GET",
+      `/commits/${headSha}/check-runs?check_name=${encodeURIComponent(name)}&app_id=${appId}&per_page=1`,
+    );
     if (response.status === 404) return false;
     return ((await response.json()) as { total_count: number }).total_count > 0;
   }
@@ -97,7 +112,11 @@ export class GitHub {
   async findComment(number: number, marker: string, appId: number): Promise<number | null> {
     for (let page = 1; ; page++) {
       const response = await this.request("GET", `/issues/${number}/comments?per_page=100&page=${page}`);
-      const comments = (await response.json()) as { id: number; body?: string; performed_via_github_app?: { id: number } | null }[];
+      const comments = (await response.json()) as {
+        id: number;
+        body?: string;
+        performed_via_github_app?: { id: number } | null;
+      }[];
       const found = comments.find((c) => c.body?.startsWith(marker) && c.performed_via_github_app?.id === appId);
       if (found) return found.id;
       if (comments.length < 100) return null;

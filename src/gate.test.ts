@@ -1,6 +1,6 @@
-import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runGate, type GateDeps } from "./gate.ts";
+import { test } from "node:test";
+import { type GateDeps, runGate } from "./gate.ts";
 import type { PullRequest } from "./github.ts";
 import type { Rule } from "./rules.ts";
 import type { ChangedFile } from "./verdict.ts";

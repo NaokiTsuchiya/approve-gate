@@ -1,6 +1,6 @@
-import { test } from "node:test";
 import assert from "node:assert/strict";
-import { jobFromDelivery, skipReason, type Job } from "./delivery.ts";
+import { test } from "node:test";
+import { type Job, jobFromDelivery, skipReason } from "./delivery.ts";
 
 const common = { installation: { id: 7 }, repository: { name: "infra", owner: { login: "o" } } };
 const pullRequest = (number: number) => ({ number, head: { sha: `sha${number}` } });
@@ -10,7 +10,14 @@ test("pull_request with metadata becomes a job", () => {
     Data: { ...common, action: "synchronize", pull_request: pullRequest(12) },
     Metadata: { "x-github-event": "pull_request" },
   });
-  assert.deepEqual(jobFromDelivery(body), { owner: "o", repo: "infra", number: 12, installationId: 7, headSha: "sha12", rerun: false });
+  assert.deepEqual(jobFromDelivery(body), {
+    owner: "o",
+    repo: "infra",
+    number: 12,
+    installationId: 7,
+    headSha: "sha12",
+    rerun: false,
+  });
 });
 
 test("raw pull_request payload without metadata is understood", () => {
@@ -19,7 +26,10 @@ test("raw pull_request payload without metadata is understood", () => {
 });
 
 test("Data given as a JSON string is unwrapped", () => {
-  const body = JSON.stringify({ Data: JSON.stringify({ ...common, action: "reopened", pull_request: pullRequest(4) }), Metadata: {} });
+  const body = JSON.stringify({
+    Data: JSON.stringify({ ...common, action: "reopened", pull_request: pullRequest(4) }),
+    Metadata: {},
+  });
   assert.equal(jobFromDelivery(body)?.number, 4);
 });
 
@@ -29,9 +39,20 @@ test("irrelevant actions are ignored", () => {
 });
 
 test("re-run of our own check run becomes a rerun job; other check runs do not", () => {
-  const ours = { ...common, action: "rerequested", check_run: { name: "approve-gate", head_sha: "abc", pull_requests: [{ number: 9 }] } };
+  const ours = {
+    ...common,
+    action: "rerequested",
+    check_run: { name: "approve-gate", head_sha: "abc", pull_requests: [{ number: 9 }] },
+  };
   const theirs = { ...ours, check_run: { ...ours.check_run, name: "lint" } };
-  assert.deepEqual(jobFromDelivery(JSON.stringify(ours)), { owner: "o", repo: "infra", number: 9, installationId: 7, headSha: "abc", rerun: true });
+  assert.deepEqual(jobFromDelivery(JSON.stringify(ours)), {
+    owner: "o",
+    repo: "infra",
+    number: 9,
+    installationId: 7,
+    headSha: "abc",
+    rerun: true,
+  });
   assert.equal(jobFromDelivery(JSON.stringify(theirs)), null);
 });
 

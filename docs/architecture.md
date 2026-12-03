@@ -70,7 +70,8 @@ Claude や GitHub の呼び出しが失敗したら、check run を「人の確�
 
 | ファイル | 内容 |
 |---|---|
-| `src/handler.ts` | Lambda の入口。スキップの判定、check run とコメントの書き込み |
+| `src/handler.ts` | Lambda の入口。SSM・GitHub App・Anthropic の client をつないで `worker.ts` に渡す |
+| `src/worker.ts` | 1 件の配信の処理。スキップの判定、check run とコメントの書き込み、エラーのときの扱い |
 | `src/delivery.ts` | webhook の中身から、レビューする PR とコミットを取り出す |
 | `src/gate.ts` | 設定の読み込み、事前の判定、Claude の呼び出しの順序 |
 | `src/rules.ts` / `src/standard-rules.ts` | ルールの読み込みと合成 |

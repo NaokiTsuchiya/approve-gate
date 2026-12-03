@@ -63,6 +63,8 @@ Node と pnpm のバージョンは `.mise.toml` で決める（`mise install`�
 pnpm install
 pnpm test
 pnpm run typecheck
+pnpm run lint      # Biome の整形と lint の確認
+pnpm run format    # Biome で整形し、直せる lint を直す
 pnpm run build
 ```
 

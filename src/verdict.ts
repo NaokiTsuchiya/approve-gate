@@ -88,12 +88,19 @@ export function decide(input: {
     ...human.map((f) => `${f.rule_id}: ${f.message}`),
   ];
 
-  const verdict: Verdict = blocking.length > 0 ? "request_changes" : humanReasons.length > 0 ? "needs_human" : "approve";
+  const verdict: Verdict =
+    blocking.length > 0 ? "request_changes" : humanReasons.length > 0 ? "needs_human" : "approve";
 
   const lines = [input.modelSummary];
   if (humanReasons.length > 0) lines.push("", "### 人の確認が要る理由", ...humanReasons.map((r) => `- ${r}`));
   if (input.findings.length > 0) {
-    lines.push("", "### 指摘", ...input.findings.map((f) => `- **${severityOf(f)}** \`${f.rule_id}\` ${f.path}${f.line ? `:${f.line}` : ""}: ${f.message}`));
+    lines.push(
+      "",
+      "### 指摘",
+      ...input.findings.map(
+        (f) => `- **${severityOf(f)}** \`${f.rule_id}\` ${f.path}${f.line ? `:${f.line}` : ""}: ${f.message}`,
+      ),
+    );
   }
   if (input.ruleWarnings.length > 0) lines.push("", "### ルール設定の警告", ...input.ruleWarnings.map((w) => `- ${w}`));
 
@@ -125,5 +132,12 @@ export function shouldComment(outcome: Outcome, hasExisting: boolean): boolean {
 }
 
 export function commentBody(outcome: Outcome, headSha: string): string {
-  return [COMMENT_MARKER, `## approve-gate: ${outcome.title}`, "", `対象のコミット: ${headSha}`, "", outcome.summary].join("\n");
+  return [
+    COMMENT_MARKER,
+    `## approve-gate: ${outcome.title}`,
+    "",
+    `対象のコミット: ${headSha}`,
+    "",
+    outcome.summary,
+  ].join("\n");
 }

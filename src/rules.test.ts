@@ -1,14 +1,28 @@
-import { test } from "node:test";
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import { mergeRules, parseRepoConfig, parseRuleFile, type Rule } from "./rules.ts";
 
 const rule = (id: string, extra: Partial<Rule> = {}): Rule => ({
-  id, title: id, severity: "blocking", locked: false, body: "", source: "standard", ...extra,
+  id,
+  title: id,
+  severity: "blocking",
+  locked: false,
+  body: "",
+  source: "standard",
+  ...extra,
 });
 
 test("parseRuleFile reads front matter and body", () => {
-  const parsed = parseRuleFile("---\nid: no-secrets\nseverity: blocking\nlocked: true\n---\n秘密値をコミットしない。\n");
-  assert.deepEqual(parsed, { id: "no-secrets", title: "no-secrets", severity: "blocking", locked: true, body: "秘密値をコミットしない。" });
+  const parsed = parseRuleFile(
+    "---\nid: no-secrets\nseverity: blocking\nlocked: true\n---\n秘密値をコミットしない。\n",
+  );
+  assert.deepEqual(parsed, {
+    id: "no-secrets",
+    title: "no-secrets",
+    severity: "blocking",
+    locked: true,
+    body: "秘密値をコミットしない。",
+  });
 });
 
 test("parseRuleFile rejects an unknown severity", () => {
@@ -18,7 +32,10 @@ test("parseRuleFile rejects an unknown severity", () => {
 test("missing repo config falls back to the standard set", () => {
   const { config } = parseRepoConfig(null);
   assert.equal(config.extends, "standard");
-  assert.deepEqual(mergeRules([rule("a")], config).rules.map((r) => r.id), ["a"]);
+  assert.deepEqual(
+    mergeRules([rule("a")], config).rules.map((r) => r.id),
+    ["a"],
+  );
 });
 
 test("repo can disable, override and add rules", () => {
@@ -32,7 +49,13 @@ rules:
     description: 本番の変更は人が見る
 `);
   const { rules, warnings } = mergeRules([rule("a"), rule("b")], config);
-  assert.deepEqual(rules.map((r) => [r.id, r.severity, r.source]), [["b", "warning", "standard"], ["c", "human", "repository"]]);
+  assert.deepEqual(
+    rules.map((r) => [r.id, r.severity, r.source]),
+    [
+      ["b", "warning", "standard"],
+      ["c", "human", "repository"],
+    ],
+  );
   assert.deepEqual(warnings, []);
 });
 

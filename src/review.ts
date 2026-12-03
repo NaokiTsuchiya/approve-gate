@@ -1,4 +1,4 @@
-import Anthropic from "@anthropic-ai/sdk";
+import type Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import type { Rule } from "./rules.ts";
@@ -84,7 +84,12 @@ export function costUsd(usage: Anthropic.Usage): number {
   );
 }
 
-export async function review(client: Anthropic, rules: Rule[], pr: PullRequestContext, effort: "low" | "medium" | "high"): Promise<ReviewResult> {
+export async function review(
+  client: Anthropic,
+  rules: Rule[],
+  pr: PullRequestContext,
+  effort: "low" | "medium" | "high",
+): Promise<ReviewResult> {
   const response = await client.messages.parse({
     model: MODEL,
     max_tokens: 16000,
@@ -103,5 +108,10 @@ export async function review(client: Anthropic, rules: Rule[], pr: PullRequestCo
       costUsd: cost,
     };
   }
-  return { summary: parsed.summary, findings: parsed.findings, needsHumanReason: parsed.needs_human_reason, costUsd: cost };
+  return {
+    summary: parsed.summary,
+    findings: parsed.findings,
+    needsHumanReason: parsed.needs_human_reason,
+    costUsd: cost,
+  };
 }

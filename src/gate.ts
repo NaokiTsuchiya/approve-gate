@@ -1,7 +1,15 @@
 import type { PullRequest } from "./github.ts";
 import type { PullRequestContext, ReviewResult } from "./review.ts";
 import { mergeRules, parseRepoConfig, type Rule } from "./rules.ts";
-import { GATE_CONFIG_PATH, changedLines, decide, humanOutcome, touchesGateConfig, type ChangedFile, type Outcome } from "./verdict.ts";
+import {
+  type ChangedFile,
+  changedLines,
+  decide,
+  GATE_CONFIG_PATH,
+  humanOutcome,
+  type Outcome,
+  touchesGateConfig,
+} from "./verdict.ts";
 
 export const DEFAULT_MAX_DIFF_LINES = 1500;
 
@@ -21,7 +29,13 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
   if (pr.draft) {
     return {
       costUsd: 0,
-      outcome: { verdict: "needs_human", conclusion: "neutral", title: "draft はレビューしない", summary: "Ready for review にするとレビューする。", annotations: [] },
+      outcome: {
+        verdict: "needs_human",
+        conclusion: "neutral",
+        title: "draft はレビューしない",
+        summary: "Ready for review にするとレビューする。",
+        annotations: [],
+      },
     };
   }
 
@@ -38,7 +52,10 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
   const lines = changedLines(files);
   const limit = config.maxDiffLines ?? DEFAULT_MAX_DIFF_LINES;
   if (lines > limit) {
-    return { costUsd: 0, outcome: humanOutcome(`差分が ${lines} 行あり、自動レビューの上限（${limit} 行）を超えている。`, allWarnings) };
+    return {
+      costUsd: 0,
+      outcome: humanOutcome(`差分が ${lines} 行あり、自動レビューの上限（${limit} 行）を超えている。`, allWarnings),
+    };
   }
 
   const result = await deps.review(ruleSet.rules, {
