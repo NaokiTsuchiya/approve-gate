@@ -103,7 +103,7 @@ App の権限: Checks (write)、Pull requests (write、PR へのコメント)、
 
 ## 開発
 
-Node・pnpm・gitleaks・actionlint・zizmor のバージョンは `.mise.toml` で決める（`mise install`）。
+Node・pnpm・gitleaks・jactionlint のバージョンは `.mise.toml` で決める（`mise install`）。
 
 ```sh
 pnpm install
@@ -122,7 +122,7 @@ pnpm run build
 
 ### workflow とサプライチェーンの検査
 
-- `workflows` job: `actionlint` で workflow の誤りを、`zizmor` で権限・テンプレート注入・認証情報の残留などのセキュリティ上の問題を調べる。手元では `actionlint` と `zizmor .`
+- `workflows` job: [jactionlint](https://github.com/jdx/jactionlint)（actionlint の fork で、zizmor の audit も持つ）で、workflow の誤りと、権限・テンプレート注入・認証情報の残留・SHA 固定などのセキュリティ上の問題を調べる。`--online` で、偽の commit SHA（impostor commit）や既知の脆弱性がある action も GitHub に問い合わせて調べる。手元では `jactionlint`（`--online` は `GH_TOKEN` か `gh` の認証を使う）
 - `dependency-review` job（PR のみ）: PR で足した依存（npm と Actions）に既知の脆弱性があれば落とす
 - workflow は全体で `permissions: {}` にし、job ごとに要る権限だけを付ける。`uses:` はすべて commit SHA で固定し、Renovate が更新する
 - `scorecard.yml`: OpenSSF Scorecard を main への push と週 1 回で回し、結果を code scanning と scorecard.dev に出す
