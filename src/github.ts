@@ -10,9 +10,11 @@ export interface PullRequest {
   body: string | null;
   draft: boolean;
   state: string;
-  user: { login: string };
-  head: { sha: string };
-  base: { ref: string; sha: string };
+  user: { login: string; type: string };
+  head: { sha: string; ref: string; repo: { full_name: string } | null };
+  base: { ref: string; sha: string; repo: { full_name: string } };
+  labels: { name: string }[];
+  changed_files: number;
 }
 
 export class GitHub {

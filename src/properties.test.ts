@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import fc from "fast-check";
 import { stringify } from "yaml";
-import { addedLines } from "./checks/checker.ts";
+import { addedLines, type CheckContext } from "./checks/checker.ts";
 import { parseCheck, runChecks } from "./checks/index.ts";
 import { jobFromDelivery } from "./delivery.ts";
 import { mergeRules, parseRepoConfig, type Rule } from "./rules.ts";
@@ -11,6 +11,17 @@ import { type ChangedFile, decide, type Finding } from "./verdict.ts";
 const id = fc.constantFrom("a", "b", "c", "d", "e");
 const severity = fc.constantFrom("human" as const, "warning" as const);
 const lineText = fc.string({ maxLength: 8 }).filter((s) => !s.includes("\n"));
+
+const emptyContext = {
+  title: "",
+  body: "",
+  author: "",
+  authorType: "User",
+  headRef: "",
+  fork: false,
+  labels: [],
+  baseRef: "main",
+} satisfies Omit<CheckContext, "files" | "changedFiles">;
 
 const file: fc.Arbitrary<ChangedFile> = fc.record(
   {
@@ -59,7 +70,7 @@ test("max-changed-lines reports exactly when the diff is over the limit", () => 
         check: parseCheck("max-changed-lines", { max }),
       };
       const total = files.reduce((sum, f) => sum + f.additions + f.deletions, 0);
-      const context = { title: "", body: "", author: "", baseRef: "main", files };
+      const context = { ...emptyContext, files, changedFiles: files.length };
       assert.equal(runChecks([rule], context).length, total > max ? 1 : 0);
     }),
   );
@@ -77,7 +88,7 @@ test("changed-paths reports each matching file once, by its new name", () => {
         source: "standard",
         check: parseCheck("changed-paths", { paths: ["db/migrations/**"] }),
       };
-      const hits = runChecks([rule], { title: "", body: "", author: "", baseRef: "main", files });
+      const hits = runChecks([rule], { ...emptyContext, files, changedFiles: files.length });
       const expected = files.filter((f) =>
         [f.filename, f.previous_filename].some((name) => name?.startsWith("db/migrations/")),
       );

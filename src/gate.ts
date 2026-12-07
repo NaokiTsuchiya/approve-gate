@@ -46,8 +46,13 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     title: pr.title,
     body: pr.body ?? "",
     author: pr.user.login,
+    authorType: pr.user.type,
+    headRef: pr.head.ref,
+    fork: pr.head.repo?.full_name !== pr.base.repo.full_name,
+    labels: pr.labels.map((label) => label.name),
     baseRef: pr.base.ref,
     files: await deps.files(),
+    changedFiles: pr.changed_files,
   };
 
   const checked = runChecks(ruleSet.rules, context);

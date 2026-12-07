@@ -2,11 +2,21 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type GateDeps, runGate } from "./gate.ts";
 import type { PullRequest } from "./github.ts";
+import type { PullRequestContext } from "./review.ts";
 import type { Rule } from "./rules.ts";
 import type { ChangedFile } from "./verdict.ts";
 
 const standard: Rule[] = [
   { id: "s", title: "S", severity: "human", locked: true, body: "", source: "standard" },
+  {
+    id: "complete-diff",
+    title: "C",
+    severity: "human",
+    locked: true,
+    body: "",
+    source: "standard",
+    check: { name: "complete-diff", params: {} },
+  },
   {
     id: "diff-size",
     title: "D",
@@ -53,16 +63,24 @@ interface Options {
 }
 
 function setup(options: Options = {}) {
-  const calls = { review: 0, configRef: "", reviewedRules: [] as string[], body: "" };
+  const calls = {
+    review: 0,
+    configRef: "",
+    reviewedRules: [] as string[],
+    body: "",
+    context: null as PullRequestContext | null,
+  };
   const pr: PullRequest = {
     number: 1,
     title: "t",
     body: null,
     draft: false,
     state: "open",
-    user: { login: "a" },
-    head: { sha: "head" },
-    base: { ref: "main", sha: "base" },
+    user: { login: "a", type: "User" },
+    head: { sha: "head", ref: "feature", repo: { full_name: "o/r" } },
+    base: { ref: "main", sha: "base", repo: { full_name: "o/r" } },
+    labels: [],
+    changed_files: 1,
     ...options.pr,
   };
   const deps: GateDeps = {
@@ -75,6 +93,7 @@ function setup(options: Options = {}) {
     review: async (rules, context) => {
       calls.review++;
       calls.body = context.body;
+      calls.context = context;
       calls.reviewedRules = rules.map((rule) => rule.id);
       return { summary: "ok", findings: [], needsHumanReason: null, costUsd: 0.1 };
     },
@@ -199,4 +218,41 @@ test("the PR body is passed to the model", async () => {
   const { pr, deps, calls } = setup({ pr: { body: "説明" } });
   await runGate("o/r", pr, deps);
   assert.equal(calls.body, "説明");
+});
+
+test("the author, branch, labels, fork and file count reach the checks and the model", async () => {
+  const same = setup({ pr: { labels: [{ name: "x" }, { name: "y" }], changed_files: 1 } });
+  await runGate("o/r", same.pr, same.deps);
+  const { files: _files, ...rest } = same.calls.context as PullRequestContext;
+  assert.deepEqual(rest, {
+    repository: "o/r",
+    number: 1,
+    title: "t",
+    body: "",
+    author: "a",
+    authorType: "User",
+    headRef: "feature",
+    fork: false,
+    labels: ["x", "y"],
+    baseRef: "main",
+    changedFiles: 1,
+  });
+
+  const forked = setup({ pr: { head: { sha: "head", ref: "f", repo: { full_name: "other/r" } } } });
+  await runGate("o/r", forked.pr, forked.deps);
+  assert.equal(forked.calls.context?.fork, true);
+  const deleted = setup({ pr: { head: { sha: "head", ref: "f", repo: null } } });
+  await runGate("o/r", deleted.pr, deleted.deps);
+  assert.equal(deleted.calls.context?.fork, true);
+});
+
+test("files GitHub could not show go to a human without calling the model", async () => {
+  const truncated = setup({ pr: { changed_files: 3001 } });
+  const { outcome } = await runGate("o/r", truncated.pr, truncated.deps);
+  assert.equal(outcome.verdict, "needs_human");
+  assert.match(outcome.summary, /3001 件あり、GitHub から取れたのは 1 件だけ/);
+  assert.equal(truncated.calls.review, 0);
+
+  const noPatch = setup({ changed: [{ filename: "big.json", additions: 50, deletions: 0 }] });
+  assert.equal((await runGate("o/r", noPatch.pr, noPatch.deps)).outcome.verdict, "needs_human");
 });

@@ -115,9 +115,11 @@ const pullRequest = (number: number, headSha: string): FakePullRequest => ({
   body: "typo を直します。",
   draft: false,
   state: "open",
-  user: { login: OWNER },
-  head: { sha: headSha, ref: `fix-${number}` },
-  base: { sha: "base", ref: "main" },
+  user: { login: OWNER, type: "User" },
+  head: { sha: headSha, ref: `fix-${number}`, repo: { full_name: `${OWNER}/${REPO}` } },
+  base: { sha: "base", ref: "main", repo: { full_name: `${OWNER}/${REPO}` } },
+  labels: [],
+  changed_files: 1,
 });
 
 const readme: FakeFile = {

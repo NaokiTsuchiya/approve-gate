@@ -28,7 +28,12 @@ export interface PullRequestContext {
   body: string;
   author: string;
   baseRef: string;
+  authorType: string;
+  headRef: string;
+  fork: boolean;
+  labels: string[];
   files: ChangedFile[];
+  changedFiles: number;
 }
 
 export interface ReviewResult {

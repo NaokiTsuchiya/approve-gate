@@ -11,9 +11,11 @@ const pr: FakePullRequest = {
   body: null,
   draft: false,
   state: "open",
-  user: { login: "a" },
-  head: { sha: "head", ref: "feature" },
-  base: { sha: "base", ref: "main" },
+  user: { login: "a", type: "User" },
+  head: { sha: "head", ref: "feature", repo: { full_name: "o/r" } },
+  base: { sha: "base", ref: "main", repo: { full_name: "o/r" } },
+  labels: [],
+  changed_files: 1,
 };
 
 const file = (filename: string): FakeFile => ({

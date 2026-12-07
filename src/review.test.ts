@@ -22,7 +22,12 @@ test("user prompt marks renames and missing patches", () => {
     title: "t",
     body: "",
     author: "a",
+    authorType: "User",
+    headRef: "feature",
+    fork: false,
+    labels: [],
     baseRef: "main",
+    changedFiles: 1,
     files: [{ filename: "b.ts", previous_filename: "a.ts", additions: 0, deletions: 0 }],
   });
   assert.match(prompt, /# a\.ts -> b\.ts\n\(差分なし、またはバイナリ\)/);
@@ -36,7 +41,12 @@ test("user prompt wraps the PR and each file in tags", (t) => {
       title: "タイトル",
       body: "本文",
       author: "a",
+      authorType: "User",
+      headRef: "feature",
+      fork: false,
+      labels: [],
       baseRef: "main",
+      changedFiles: 2,
       files: [
         { filename: "a.ts", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+x" },
         { filename: "b.ts", additions: 0, deletions: 1, patch: "@@ -1 +0,0 @@\n-y" },
@@ -82,7 +92,12 @@ const context: PullRequestContext = {
   title: "t",
   body: "",
   author: "a",
+  authorType: "User",
+  headRef: "feature",
+  fork: false,
+  labels: [],
   baseRef: "main",
+  changedFiles: 1,
   files: [{ filename: "a.ts", additions: 1, deletions: 0, patch: "+x" }],
 };
 const client = () => new Anthropic({ apiKey: "test", maxRetries: 0 });

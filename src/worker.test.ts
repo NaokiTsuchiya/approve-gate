@@ -30,9 +30,11 @@ function setup(options: FakeOptions = {}) {
       body: "",
       draft: false,
       state: "open",
-      user: { login: "a" },
-      head: { sha: "head" },
-      base: { ref: "main", sha: "base" },
+      user: { login: "a", type: "User" },
+      head: { sha: "head", ref: "feature", repo: { full_name: "o/r" } },
+      base: { ref: "main", sha: "base", repo: { full_name: "o/r" } },
+      labels: [],
+      changed_files: 1,
       ...options.pr,
     }),
     files: async () => [{ filename: "a.ts", additions: 1, deletions: 0, patch: "+x" }],
@@ -114,7 +116,7 @@ test("an existing comment is updated even when the PR is now clean", async () =>
 
 test("superseded heads and duplicate deliveries do not create check runs", async () => {
   for (const [options, reason] of [
-    [{ pr: { head: { sha: "newer" } } }, "superseded"],
+    [{ pr: { head: { sha: "newer", ref: "feature", repo: null } } }, "superseded"],
     [{ hasCheck: true }, "already-reviewed"],
     [{ pr: { state: "closed" } }, "closed"],
   ] as const) {

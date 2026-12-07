@@ -9,9 +9,11 @@ export interface FakePullRequest {
   body: PullRequestSchema["body"];
   draft: NonNullable<PullRequestSchema["draft"]>;
   state: PullRequestSchema["state"];
-  user: Pick<Schemas["simple-user"], "login">;
-  head: Pick<PullRequestSchema["head"], "sha" | "ref">;
-  base: Pick<PullRequestSchema["base"], "sha" | "ref">;
+  user: Pick<Schemas["simple-user"], "login" | "type">;
+  head: Pick<PullRequestSchema["head"], "sha" | "ref"> & { repo: Pick<Schemas["repository"], "full_name"> | null };
+  base: Pick<PullRequestSchema["base"], "sha" | "ref"> & { repo: Pick<Schemas["repository"], "full_name"> };
+  labels: Pick<PullRequestSchema["labels"][number], "name">[];
+  changed_files: PullRequestSchema["changed_files"];
 }
 
 export type FakeFile = Pick<
