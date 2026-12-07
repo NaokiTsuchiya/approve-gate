@@ -2,7 +2,7 @@ import { matchesGlob } from "node:path";
 
 export type Job = "mutation" | "e2e";
 
-const DOCS = ["README.md", "docs/**", ".gitignore"];
+const DOCS = ["README.md", "docs/**", ".gitignore", ".gitleaks.toml"];
 
 const UNAFFECTED: Record<Job, readonly string[]> = {
   mutation: [...DOCS, "e2e/**", "scripts/package.ts", "scripts/copy-rules.ts", "biome.json"],

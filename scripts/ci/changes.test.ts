@@ -11,7 +11,7 @@ test("a change to the gate's code runs every job", () => {
 });
 
 test("docs alone run neither job", () => {
-  assert.deepEqual(jobsToRun(["README.md", "docs/architecture.md", ".gitignore"]), {
+  assert.deepEqual(jobsToRun(["README.md", "docs/architecture.md", ".gitignore", ".gitleaks.toml"]), {
     mutation: false,
     e2e: false,
   });

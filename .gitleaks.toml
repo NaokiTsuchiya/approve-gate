@@ -1,0 +1,31 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "aws-account-id-in-arn"
+description = "AWS account ID in an ARN"
+regex = '''arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:(\d{12}):'''
+secretGroup = 1
+keywords = ["arn:aws"]
+
+[[rules]]
+id = "aws-account-id-in-ecr-host"
+description = "AWS account ID in an ECR registry host"
+regex = '''\b(\d{12})\.dkr\.ecr\.'''
+secretGroup = 1
+keywords = [".dkr.ecr."]
+
+[[rules]]
+id = "aws-account-id-assignment"
+description = "AWS account ID assigned to an account ID key"
+regex = '''(?i)account[_-]?id["'\s]*[:=]\s*["']?(\d{12})\b'''
+secretGroup = 1
+keywords = ["account"]
+
+[[allowlists]]
+description = "Dummy values used by tests and documentation"
+regexes = [
+  '''^0{12}$''',
+  '''^123456789012$''',
+  '''^AKIAIOSFODNN7EXAMPLE$''',
+]

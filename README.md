@@ -101,7 +101,7 @@ App の権限: Checks (write)、Pull requests (write、PR へのコメント)、
 
 ## 開発
 
-Node と pnpm のバージョンは `.mise.toml` で決める（`mise install`）。
+Node・pnpm・gitleaks のバージョンは `.mise.toml` で決める（`mise install`）。
 
 ```sh
 pnpm install
@@ -113,6 +113,15 @@ pnpm run build
 ```
 
 `pnpm-workspace.yaml` の `minimumReleaseAge` により、公開から 7 日たっていない版は入らない。
+
+### 秘密情報の検査
+
+CI の `secrets` job が gitleaks で git の全履歴を調べる（`gitleaks git --redact`）。gitleaks の既定のルールに加えて、`.gitleaks.toml` で AWS のアカウント ID（ARN・ECR のホスト名・`account_id` などへの代入）を見つける。テストと文書の見本の値（`000000000000`、`123456789012`、`AKIAIOSFODNN7EXAMPLE`）は `.gitleaks.toml` の allowlist で除く。見本の値を足すときは allowlist にも足す。
+
+```sh
+gitleaks git --redact -v   # 履歴
+gitleaks dir --redact -v   # commit 前の作業ツリー
+```
 
 ### テスト
 
