@@ -17,6 +17,10 @@ export interface PullRequest {
   changed_files: number;
 }
 
+export function isFork(pr: Pick<PullRequest, "head" | "base">): boolean {
+  return pr.head.repo?.full_name !== pr.base.repo.full_name;
+}
+
 export class GitHub {
   private readonly token: string;
   private readonly owner: string;

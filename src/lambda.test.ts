@@ -82,7 +82,7 @@ test("the handler wires SSM secrets, the GitHub App token and Claude into the wo
     assert.equal(github.checkRuns[0]?.conclusion, "success");
     assert.equal(anthropic.requests[0]?.output_config?.effort, "high");
     assert.deepEqual(
-      logs.map((l) => l.verdict ?? l.skipped),
+      logs.map((l) => l.verdict ?? l.reason),
       ["approve", "already-reviewed"],
     );
   }));
@@ -165,3 +165,52 @@ test("every effort level is accepted, and environment errors are listed together
   );
   assert.throws(() => createHandler({ ...env, RULES_DIR: "" }, ssm), /RULES_DIR/);
 });
+
+test("the kill switch is read from SSM on every job when configured", () =>
+  withFakes(async ({ github, anthropic }) => {
+    addPullRequest(github);
+    const values: Record<string, string> = {
+      "/gate/key": privateKey,
+      "/gate/anthropic": "sk-test",
+      "/gate/switch": "off\n",
+    };
+    const { ssm, asked } = store(values);
+    const logs: Record<string, unknown>[] = [];
+    const handler = createHandler({ ...env, GATE_SWITCH_PARAMETER: "/gate/switch" }, ssm, (entry) => logs.push(entry));
+    await handler({ Records: [delivery("m1")] });
+    assert.equal(github.checkRuns[0]?.conclusion, "action_required");
+    assert.equal(anthropic.requests.length, 0);
+    values["/gate/switch"] = "observe";
+    await handler({ Records: [{ ...delivery("m2"), body: delivery("m2").body.replace('"opened"', '"labeled"') }] });
+    values["/gate/switch"] = "on";
+    github.checkRuns.length = 0;
+    await handler({ Records: [delivery("m3")] });
+    assert.deepEqual(
+      logs.filter((l) => l.event === "verdict").map((l) => l.switch),
+      ["off", "on"],
+    );
+    assert.equal(asked.filter((name) => name === "/gate/switch").length, 2);
+  }));
+
+test("an unknown switch value hands the PR to a human", () =>
+  withFakes(async ({ github, anthropic }) => {
+    addPullRequest(github);
+    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test", "/gate/switch": "maybe" });
+    const logs: Record<string, unknown>[] = [];
+    const handler = createHandler({ ...env, GATE_SWITCH_PARAMETER: "/gate/switch" }, ssm, (entry) => logs.push(entry));
+    await handler({ Records: [delivery("m1")] });
+    assert.equal(github.checkRuns[0]?.conclusion, "action_required");
+    assert.equal(anthropic.requests.length, 0);
+    assert.equal(logs[0]?.error, "/gate/switch は on / observe / off のどれかにする（maybe）");
+  }));
+
+test("without a switch parameter the gate is on and the switch is never read", () =>
+  withFakes(async ({ github }) => {
+    addPullRequest(github);
+    const { ssm, asked } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const logs: Record<string, unknown>[] = [];
+    await createHandler(env, ssm, (entry) => logs.push(entry))({ Records: [delivery("m1")] });
+    assert.equal(logs[0]?.switch, "on");
+    assert.deepEqual(asked, ["/gate/key", "/gate/anthropic"]);
+    assert.throws(() => createHandler({ ...env, GATE_SWITCH_PARAMETER: "" }, ssm), /GATE_SWITCH_PARAMETER/);
+  }));

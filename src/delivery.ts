@@ -94,6 +94,40 @@ export function jobFromDelivery(body: string): Job | null {
   }
 }
 
+const MergedDelivery = z.object({
+  action: z.literal("closed"),
+  repository: Repository,
+  pull_request: z.object({
+    number: z.number().int(),
+    merged: z.literal(true),
+    merge_commit_sha: z.string(),
+    body: z.string().nullable(),
+  }),
+});
+
+export interface Merged {
+  repository: string;
+  number: number;
+  mergeCommitSha: string;
+  revertOf: number | null;
+}
+
+export function mergedFromDelivery(body: string): Merged | null {
+  const { event, payload } = unwrap(body);
+  if (eventOf(event, payload) !== "pull_request") return null;
+  const parsed = MergedDelivery.safeParse(payload);
+  if (!parsed.success) return null;
+  const { repository, pull_request } = parsed.data;
+  const name = `${repository.owner.login}/${repository.name}`;
+  const reverts = /^Reverts ([^\s#]+)#(\d+)\s*$/m.exec(pull_request.body ?? "");
+  return {
+    repository: name,
+    number: pull_request.number,
+    mergeCommitSha: pull_request.merge_commit_sha,
+    revertOf: reverts?.[1] === name ? Number(reverts[2]) : null,
+  };
+}
+
 export type Skip = "closed" | "superseded" | "already-reviewed";
 
 export function skipReason(

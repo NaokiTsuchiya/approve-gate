@@ -7,7 +7,7 @@ import { z } from "zod";
 import { GitHub } from "./github.ts";
 import { review } from "./review.ts";
 import { loadStandardRules } from "./standard-rules.ts";
-import { processRecords, type SqsRecord, type WorkerDeps } from "./worker.ts";
+import { processRecords, type SqsRecord, type Switch, type WorkerDeps } from "./worker.ts";
 
 const Config = z.object({
   GITHUB_APP_ID: z.coerce.number().int().positive(),
@@ -16,7 +16,10 @@ const Config = z.object({
   GITHUB_API_URL: z.url().default("https://api.github.com"),
   RULES_DIR: z.string().min(1).default("rules"),
   REVIEW_EFFORT: z.enum(["low", "medium", "high"]).default("medium"),
+  GATE_SWITCH_PARAMETER: z.string().min(1).optional(),
 });
+
+const SWITCHES: readonly Switch[] = ["on", "observe", "off"];
 
 export interface ParameterStore {
   send(command: GetParameterCommand): Promise<Pick<GetParameterCommandOutput, "Parameter">>;
@@ -38,14 +41,16 @@ export function createHandler(
   const config = parsed.data;
   const rulesDir = resolve(config.RULES_DIR);
 
+  const read = (name: string): Promise<string> =>
+    ssm.send(new GetParameterCommand({ Name: name, WithDecryption: true })).then(({ Parameter }) => {
+      if (!Parameter?.Value) throw new Error(`SSM parameter ${name} is empty`);
+      return Parameter.Value;
+    });
   const parameters = new Map<string, Promise<string>>();
   const parameter = (name: string): Promise<string> => {
     let value = parameters.get(name);
     if (!value) {
-      value = ssm.send(new GetParameterCommand({ Name: name, WithDecryption: true })).then(({ Parameter }) => {
-        if (!Parameter?.Value) throw new Error(`SSM parameter ${name} is empty`);
-        return Parameter.Value;
-      });
+      value = read(name);
       value.catch(() => parameters.delete(name));
       parameters.set(name, value);
     }
@@ -68,6 +73,14 @@ export function createHandler(
       return review(anthropic, rules, context, config.REVIEW_EFFORT);
     },
     standardRules: (set) => loadStandardRules(rulesDir, set),
+    async gateSwitch() {
+      if (!config.GATE_SWITCH_PARAMETER) return "on";
+      const value = (await read(config.GATE_SWITCH_PARAMETER)).trim();
+      if (!(SWITCHES as readonly string[]).includes(value))
+        throw new Error(`${config.GATE_SWITCH_PARAMETER} は ${SWITCHES.join(" / ")} のどれかにする（${value}）`);
+      return value as Switch;
+    },
+    now: Date.now,
     log,
   };
 

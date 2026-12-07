@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Job, jobFromDelivery, skipReason } from "./delivery.ts";
+import { type Job, jobFromDelivery, mergedFromDelivery, skipReason } from "./delivery.ts";
 
 const common = { installation: { id: 7 }, repository: { name: "infra", owner: { login: "o" } } };
 const pullRequest = (number: number) => ({ number, head: { sha: `sha${number}` } });
@@ -160,4 +160,43 @@ test("approve-gate labels and conversion to draft re-evaluate the same commit; o
   assert.equal(delivery("converted_to_draft")?.rerun, true);
   for (const action of ["opened", "synchronize", "reopened", "ready_for_review"])
     assert.equal(delivery(action, "approve-gate/human")?.rerun, false);
+});
+
+test("a merged PR is read with the PR its body says it reverts", () => {
+  const merged = (body: string | null, extra: Record<string, unknown> = {}) =>
+    mergedFromDelivery(
+      JSON.stringify({
+        Data: {
+          ...common,
+          action: "closed",
+          pull_request: { number: 8, merged: true, merge_commit_sha: "m8", body, ...extra },
+        },
+        Metadata: { "x-github-event": "pull_request" },
+      }),
+    );
+  assert.deepEqual(merged("Reverts o/infra#5"), {
+    repository: "o/infra",
+    number: 8,
+    mergeCommitSha: "m8",
+    revertOf: 5,
+  });
+  assert.equal(merged("理由\n\nReverts o/infra#12  \n")?.revertOf, 12);
+  assert.equal(merged("Reverts other/repo#5")?.revertOf, null);
+  assert.equal(merged("see Reverts o/infra#5")?.revertOf, null);
+  assert.equal(merged("Reverts o/infra#5 and more")?.revertOf, null);
+  assert.equal(merged("Reverts o/infra#")?.revertOf, null);
+  assert.equal(merged(null)?.revertOf, null);
+  assert.equal(merged("Reverts o/infra#5", { merged: false }), null);
+});
+
+test("only closed pull_request deliveries can be merges", () => {
+  const closed = {
+    ...common,
+    action: "closed",
+    pull_request: { number: 8, merged: true, merge_commit_sha: "m", body: null },
+  };
+  assert.equal(mergedFromDelivery(JSON.stringify(closed))?.number, 8);
+  assert.equal(mergedFromDelivery(JSON.stringify({ ...closed, action: "opened" })), null);
+  assert.equal(mergedFromDelivery(JSON.stringify({ Data: closed, Metadata: { "x-github-event": "check_run" } })), null);
+  assert.equal(jobFromDelivery(JSON.stringify(closed)), null);
 });

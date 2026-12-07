@@ -116,6 +116,7 @@ test("draft PRs are not reviewed", async () => {
   assert.deepEqual(await runGate("o/r", pr, deps), {
     costUsd: 0,
     mode: "enforce",
+    rules: [],
     outcome: {
       verdict: "needs_human",
       conclusion: "neutral",
@@ -292,4 +293,22 @@ test("the human label hands the PR to a human without calling the model", async 
   assert.equal(outcome.verdict, "needs_human");
   assert.match(outcome.summary, /ラベル approve-gate\/human が付いている/);
   assert.equal(calls.review, 0);
+});
+
+test("the result lists each rule that was hit once, from checks and the model", async () => {
+  const { pr, deps } = setup({
+    changed: [{ filename: "a.ts", additions: 2, deletions: 0, patch: "@@ -0,0 +1,2 @@\n+// TODO\n+// TODO" }],
+  });
+  deps.review = async () => ({
+    summary: "",
+    findings: [
+      { rule_id: "s", path: "a.ts", line: 1, message: "m" },
+      { rule_id: "s", path: "a.ts", line: 2, message: "m" },
+    ],
+    needsHumanReason: null,
+    costUsd: 0,
+  });
+  assert.deepEqual((await runGate("o/r", pr, deps)).rules, ["todo", "s"]);
+  const checksOnly = setup({ changed: [{ filename: "a.ts", additions: 500, deletions: 0 }] });
+  assert.deepEqual((await runGate("o/r", checksOnly.pr, checksOnly.deps)).rules, ["complete-diff", "diff-size"]);
 });
