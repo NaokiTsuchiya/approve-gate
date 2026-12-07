@@ -1,0 +1,48 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:best-practices", ":dependencyDashboard", ":semanticCommits"],
+  "timezone": "Asia/Tokyo",
+  "minimumReleaseAge": "3 days",
+  "internalChecksFilter": "strict",
+  "rebaseWhen": "behind-base-branch",
+  "vulnerabilityAlerts": {
+    "minimumReleaseAge": "0 days",
+    "labels": ["security"]
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 4am on monday"]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "workflow の jdx/mise-action に渡す mise 本体のバージョン",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["uses: jdx/mise-action@[a-f0-9]{40}[^\\n]*\\n\\s+with:\\n\\s+version:\\s*(?<currentValue>\\S+)"],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "jdx/mise",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": ".mise.toml の pnpm と package.json の packageManager を 1 つの PR で揃える",
+      "matchPackageNames": ["pnpm"],
+      "groupName": "pnpm"
+    },
+    {
+      "description": "Lambda のランタイム (nodejs26.x) と build の --target=node26 に合わせるため、Node の major は Dependency Dashboard で承認したときだけ上げる",
+      "matchPackageNames": ["node", "@types/node", "public.ecr.aws/lambda/nodejs"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "github actions"
+    },
+    {
+      "matchPackageNames": ["jdx/mise"],
+      "groupName": "mise"
+    }
+  ]
+}
