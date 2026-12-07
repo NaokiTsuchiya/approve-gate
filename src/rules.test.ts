@@ -248,7 +248,10 @@ test("mode is enforce unless the repository asks to observe", () => {
     config: { extends: "standard", mode: "observe", rules: [], override: {}, disable: [] },
     warnings: [],
   });
-  assert.equal(parseRepoConfig("mode: enforce\n").config.mode, "enforce");
+  assert.deepEqual(parseRepoConfig("mode: enforce\n"), {
+    config: { extends: "standard", mode: "enforce", rules: [], override: {}, disable: [] },
+    warnings: [],
+  });
   assert.deepEqual(parseRepoConfig("mode: shadow\n"), {
     config: { extends: "standard", mode: "enforce", rules: [], override: {}, disable: [] },
     warnings: ['mode: "shadow" は enforce か observe にする'],

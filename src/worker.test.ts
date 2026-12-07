@@ -258,6 +258,7 @@ test("the kill switch stops the gate without calling the model", async () => {
   assert.match(off.finished[0]?.summary ?? "", /kill switch/);
   assert.equal(off.comments.length, 1);
   assert.equal(off.logs[0]?.switch, "off");
+  assert.deepEqual(off.logs[0]?.rules, []);
   assert.equal(off.logs[0]?.mode, "enforce");
 });
 

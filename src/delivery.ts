@@ -119,6 +119,7 @@ export function mergedFromDelivery(body: string): Merged | null {
   if (!parsed.success) return null;
   const { repository, pull_request } = parsed.data;
   const name = `${repository.owner.login}/${repository.name}`;
+  // Stryker disable next-line StringLiteral: 本文が null のときの代わりの文字列は、空でも Stryker の置き換え先でも Reverts の行にならない
   const reverts = /^Reverts ([^\s#]+)#(\d+)\s*$/m.exec(pull_request.body ?? "");
   return {
     repository: name,
