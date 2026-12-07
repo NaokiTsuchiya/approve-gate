@@ -118,9 +118,18 @@ pnpm run build
 
 CI の `secrets` job が gitleaks で git の全履歴を調べる（`gitleaks git --redact`）。gitleaks の既定のルールに加えて、`.gitleaks.toml` で AWS のアカウント ID（ARN・ECR のホスト名・`account_id` などへの代入）を見つける。テストと文書の見本の値（`000000000000`、`123456789012`、`AKIAIOSFODNN7EXAMPLE`）は `.gitleaks.toml` の allowlist で除く。見本の値を足すときは allowlist にも足す。
 
+commit のたびに staged の変更を調べる git hook は、clone したあと 1 回だけ入れる（`.git/hooks/pre-commit` に書かれ、`mise run pre-commit` を呼ぶ）。
+
 ```sh
+mise generate git-pre-commit --write
+```
+
+手で調べるとき:
+
+```sh
+mise run pre-commit        # staged の変更
 gitleaks git --redact -v   # 履歴
-gitleaks dir --redact -v   # commit 前の作業ツリー
+gitleaks dir --redact -v   # 作業ツリー
 ```
 
 ### テスト
