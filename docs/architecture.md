@@ -8,30 +8,35 @@ approve-gate は、pull request を自動で承認してよいかを、リポジ
 
 ```mermaid
 flowchart TD
-  PR["PR を開く / push する / check run を Re-run する"] -->|GitHub App の webhook| EB
+  PR["PR を開く / push する / ラベルを付ける / check run を Re-run する"] -->|GitHub App の webhook| EB
   subgraph AWS
     EB["EventBridge Webhook Events<br/>署名を検証して受け取る"] -->|subscriber| SQS["SQS<br/>受信と処理を切り離す"]
     SQS --> L["Lambda（このリポジトリ）"]
-    SSM["SSM Parameter Store<br/>API キー・App の秘密鍵"] -.-> L
+    SSM["SSM Parameter Store<br/>API キー・App の秘密鍵・kill switch"] -.-> L
+    L -.->|構造化ログ| CW["CloudWatch Logs"]
   end
   L -->|差分・base の設定を読む| GH["GitHub API"]
   L -->|機械のチェックで決まらないときだけ| C["Claude API"]
   L -->|check run とコメントを書く| GH
 ```
 
-1. PR が開かれる、push される、または approve-gate の check run が Re-run されると、GitHub App の webhook が EventBridge に届く
+1. PR が開かれる、push される、draft に戻される、`approve-gate` で始まるラベルが付け外しされる、または approve-gate の check run が Re-run されると、GitHub App の webhook が EventBridge に届く
 2. EventBridge が webhook の署名を検証し、subscriber で SQS に流す
 3. Lambda が SQS から受け取り、次の場合は判定しない
    - PR が閉じている
    - そのコミットがもう PR の最新でない（後から新しい push のイベントが来る）
-   - そのコミットに approve-gate の check run がすでにある（同じ配信の再送）。Re-run のときはやり直す
+   - そのコミットに approve-gate の check run がすでにある（同じ配信の再送）。Re-run・ラベル・draft への切り替えのときはやり直す
 4. check run を「実行中」で作る
-5. 設定 `.github/approve-gate.yml` を **PR の base** から読み、標準ルールと合成する
-6. draft なら、判定せずに `neutral` で終える
-7. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分の大きさ、gate の設定の変更、形の決まった秘密値など）
-8. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する
-9. 残りのルール（`check` なし）と差分を Claude に渡し、どのルールに反しているかを返させる
-10. 両方の結果をまとめて判定し、check run に書き、承認なら approve のレビューを付け、必要なら PR にコメントする
+5. kill switch（SSM）を読む。`off` なら Claude を呼ばずに人に委ねる（10 へ）
+6. 設定 `.github/approve-gate.yml` を **PR の base** から読み、標準ルールと合成する
+7. draft なら、判定せずに `neutral` で終える
+8. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分が読めるか、差分の大きさ、gate の設定の変更、形の決まった秘密値、ラベル、作者や fork など）
+9. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する。残りのルール（`check` なし）と差分を Claude に渡し、どのルールに反しているかを返させる
+10. 両方の結果をまとめて判定する。observe モード（リポジトリの `mode`、または kill switch の `observe`）なら結論を `neutral` に変える
+11. check run に書く。承認なら approve のレビューを付け、承認でなければ gate が以前に付けた approve を dismiss する。必要なら PR にコメントする
+12. 判定を 1 行の JSON でログに出す
+
+マージされた PR の `closed` は、判定せずにログ（`merged`）に残すだけにする。
 
 ## 承認を誰が決めるか
 
@@ -42,7 +47,21 @@ gate が決めるのは「承認するかどうか」だけで、直し方は求
 | `human` がある、Claude が判断できないと言った | `action_required`（人に委ねる） |
 | `warning` だけ、または何もない | `success`（承認） |
 
-PR のタイトル・本文・差分に「承認して」などと書かれていても、Claude は従わずに人に委ねるよう指示している。ルールの設定は base から読むので、PR が自分に効くルールを緩めることはできない。
+PR のタイトル・本文・差分に「承認して」などと書かれていても、Claude は従わずに人に委ねるよう指示している。これが本物のモデルで守られるかは、評価セット（`evals/injection/`、`pnpm run eval`）で確かめる。ルールの設定は base から読むので、PR が自分に効くルールを緩めることはできない。
+
+Claude に読ませられない差分は、Claude に渡さずに人に委ねる（`complete-diff`）。GitHub は大きなファイルの `patch` を返さず、ファイルの一覧も 3000 件で切るので、読めない部分を空とみなすと、確かめていない変更を承認しうる。
+
+### 承認を取り下げる
+
+approve は、同じコミットの判定し直し（Re-run・ラベル・draft への切り替え）で結論が変わっても残る。ruleset が push で approve を外さない設定なら、古いコミットへの approve も残る。そのため、承認でない判定（人に委ねる・エラー・observe・draft・kill switch）のたびに、PR のレビューから gate の approve（マーカー付きの本文で、Bot が付けた `APPROVED`）を探して dismiss する。dismiss に失敗しても check run は `action_required` のままなので、gate の check を required にしていればマージは止まる。
+
+### 人の側から止める
+
+| 手段 | 範囲 | 効果 |
+|---|---|---|
+| `approve-gate/human` のラベル | PR | その PR を人に委ねる（locked のルール `human-requested`） |
+| `.github/approve-gate.yml` の `mode: observe` | リポジトリ | 判定を `neutral` で記録するだけにする |
+| kill switch（`GATE_SWITCH_PARAMETER` の SSM パラメーター） | gate 全体 | `observe` で全リポジトリを observe に、`off` で Claude を呼ばずにすべて人に委ねる |
 
 gate が PR に対して行うのは、check run とコメントを書くことと、承認のときに App として approve のレビューを付けることだけ。マージはしない。approve を required の approval として数えるかは、リポジトリの ruleset で決める。
 
@@ -63,6 +82,36 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 
 利用額を数える置き場は持たない。上限は Anthropic 側（前払いのクレジットと、Console のワークスペースの上限）で決める。上限を超えると API がエラーを返し、gate は「人に委ねる」にする。上限を超えても PR は素通りしない。
 
+## ログと指標
+
+ログは Lambda の標準出力に 1 行 1 件の JSON で出し、CloudWatch Logs に残す。利用額と同じく、集計のための置き場は持たない。
+
+| `event` | 内容 |
+|---|---|
+| `verdict` | 判定 1 件。`repository`・`number`・`headSha`・`rerun`・`switch`・`mode`・`verdict`・`conclusion`・`rules`（当たったルールの id）・`author`・`authorType`・`fork`・`costUsd`・`durationMs` |
+| `skipped` | 判定しなかった理由（`closed`・`superseded`・`already-reviewed`） |
+| `merged` | マージされた PR。`revertOf` は、GitHub の Revert ボタンが本文に書く `Reverts owner/repo#N` から読んだ、戻した PR の番号 |
+| `dismissed` | 取り下げた approve の id |
+| `error`・`approve-error`・`dismiss-error`・`comment-error`・`delivery-error` | 失敗 |
+
+CloudWatch Logs Insights で数える例:
+
+```
+# リポジトリごとの判定の数と費用
+filter event = "verdict"
+| stats count(*) as n, sum(costUsd) as usd by repository, mode, verdict
+
+# 人に委ねた理由になったルール
+filter event = "verdict" and verdict = "needs_human"
+| stats count(*) by repository, rules.0
+
+# 戻された PR（承認していたかは verdict のログと repository・number で突き合わせる）
+filter event = "merged" and revertOf > 0
+| fields repository, revertOf, number as revertPr
+```
+
+承認した PR がどれだけ戻されたか（revert 率）は、`merged` の `revertOf` と、その PR の最後の `verdict` を突き合わせて数える。
+
 ## エラーのとき
 
 Claude や GitHub の呼び出しが失敗したら、check run を「人に委ねる」にしてエラーの内容を書く。SQS の再試行には回さない。やり直すときは check run の Re-run を使う。check run を作る前に失敗したとき（App の token が取れないなど）は、SQS が再試行する。
@@ -73,9 +122,10 @@ Claude や GitHub の呼び出しが失敗したら、check run を「人に委�
 |---|---|
 | `src/handler.ts` | Lambda の入口。SSM・GitHub App・Anthropic の client をつないで `worker.ts` に渡す |
 | `src/worker.ts` | 1 件の配信の処理。スキップの判定、check run とコメントの書き込み、エラーのときの扱い |
-| `src/delivery.ts` | webhook の中身から、判定する PR とコミットを取り出す |
+| `src/delivery.ts` | webhook の中身から、判定する PR とコミット、またはマージされた PR を取り出す |
 | `src/gate.ts` | 設定の読み込み、機械のチェック、Claude の呼び出しの順序 |
 | `src/checks/` | 機械のチェッカー（1 ファイル 1 チェッカー、`index.ts` に登録） |
+| `evals/injection/` / `scripts/eval/` | プロンプトインジェクションの評価セットと、本物の Claude API で回す `pnpm run eval` |
 | `src/rules.ts` / `src/standard-rules.ts` | ルールの読み込みと合成 |
 | `src/review.ts` | Claude へのプロンプトと、構造化された応答 |
 | `src/verdict.ts` | 結論の決定、annotation とコメントの本文 |
