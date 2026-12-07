@@ -4,12 +4,13 @@ import { addedPattern } from "./added-pattern.ts";
 import { changedPaths } from "./changed-paths.ts";
 import type { CheckContext, Checker } from "./checker.ts";
 import { completeDiff } from "./complete-diff.ts";
+import { labels } from "./labels.ts";
 import { maxChangedLines } from "./max-changed-lines.ts";
 
 export type { CheckContext } from "./checker.ts";
 
 // biome-ignore lint/suspicious/noExplicitAny: each checker validates its own params before run
-const CHECKERS: Checker<any>[] = [changedPaths, addedPattern, maxChangedLines, completeDiff];
+const CHECKERS: Checker<any>[] = [changedPaths, addedPattern, maxChangedLines, completeDiff, labels];
 
 const byName = new Map(CHECKERS.map((checker) => [checker.name, checker]));
 

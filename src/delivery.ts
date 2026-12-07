@@ -1,16 +1,28 @@
 import { z } from "zod";
 
 export const CHECK_NAME = "approve-gate";
+export const LABEL_PREFIX = "approve-gate";
 
 const Installation = z.object({ id: z.number().int() });
 const Repository = z.object({ name: z.string(), owner: z.object({ login: z.string() }) });
 
 const PullRequestDelivery = z.object({
-  action: z.enum(["opened", "synchronize", "reopened", "ready_for_review"]),
+  action: z.enum([
+    "opened",
+    "synchronize",
+    "reopened",
+    "ready_for_review",
+    "converted_to_draft",
+    "labeled",
+    "unlabeled",
+  ]),
   installation: Installation,
   repository: Repository,
   pull_request: z.object({ number: z.number().int(), head: z.object({ sha: z.string() }) }),
+  label: z.object({ name: z.string() }).optional(),
 });
+
+const REEVALUATE: readonly string[] = ["converted_to_draft", "labeled", "unlabeled"];
 
 const CheckRunDelivery = z.object({
   action: z.literal("rerequested"),
@@ -53,14 +65,15 @@ export function jobFromDelivery(body: string): Job | null {
     case "pull_request": {
       const parsed = PullRequestDelivery.safeParse(payload);
       if (!parsed.success) return null;
-      const { installation, repository, pull_request } = parsed.data;
+      const { action, installation, repository, pull_request, label } = parsed.data;
+      if ((action === "labeled" || action === "unlabeled") && !label?.name.startsWith(LABEL_PREFIX)) return null;
       return {
         owner: repository.owner.login,
         repo: repository.name,
         number: pull_request.number,
         installationId: installation.id,
         headSha: pull_request.head.sha,
-        rerun: false,
+        rerun: REEVALUATE.includes(action),
       };
     }
     case "check_run": {

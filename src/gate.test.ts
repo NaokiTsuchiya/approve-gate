@@ -271,3 +271,25 @@ test("the mode comes from the base config, whether or not the model is called", 
   const enforced = setup();
   assert.equal((await runGate("o/r", enforced.pr, enforced.deps)).mode, "enforce");
 });
+
+test("the human label hands the PR to a human without calling the model", async () => {
+  const { pr, deps, calls } = setup({
+    pr: { labels: [{ name: "approve-gate/human" }] },
+    standardRules: () => [
+      {
+        id: "human-requested",
+        title: "H",
+        severity: "human",
+        locked: true,
+        body: "",
+        source: "standard",
+        check: { name: "labels", params: { names: ["approve-gate/human"] } },
+      },
+      { id: "s", title: "S", severity: "human", locked: true, body: "", source: "standard" },
+    ],
+  });
+  const { outcome } = await runGate("o/r", pr, deps);
+  assert.equal(outcome.verdict, "needs_human");
+  assert.match(outcome.summary, /ラベル approve-gate\/human が付いている/);
+  assert.equal(calls.review, 0);
+});

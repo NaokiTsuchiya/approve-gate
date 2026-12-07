@@ -138,3 +138,26 @@ test("payloads that are not objects are ignored", () => {
   }
   assert.throws(() => jobFromDelivery("{"), SyntaxError);
 });
+
+test("approve-gate labels and conversion to draft re-evaluate the same commit; other labels are ignored", () => {
+  const delivery = (action: string, label?: string) =>
+    jobFromDelivery(
+      JSON.stringify({ ...common, action, pull_request: pullRequest(5), ...(label ? { label: { name: label } } : {}) }),
+    );
+  for (const action of ["labeled", "unlabeled"]) {
+    assert.deepEqual(delivery(action, "approve-gate/human"), {
+      owner: "o",
+      repo: "infra",
+      number: 5,
+      installationId: 7,
+      headSha: "sha5",
+      rerun: true,
+    });
+    assert.equal(delivery(action, "bug"), null);
+    assert.equal(delivery(action, "my approve-gate"), null);
+    assert.equal(delivery(action), null);
+  }
+  assert.equal(delivery("converted_to_draft")?.rerun, true);
+  for (const action of ["opened", "synchronize", "reopened", "ready_for_review"])
+    assert.equal(delivery(action, "approve-gate/human")?.rerun, false);
+});

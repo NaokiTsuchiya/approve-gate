@@ -90,7 +90,13 @@ test("rules without a check are left to the model", () => {
 });
 
 test("parseCheck rejects unknown checkers and invalid params", () => {
-  assert.deepEqual(checkerNames().sort(), ["added-pattern", "changed-paths", "complete-diff", "max-changed-lines"]);
+  assert.deepEqual(checkerNames().sort(), [
+    "added-pattern",
+    "changed-paths",
+    "complete-diff",
+    "labels",
+    "max-changed-lines",
+  ]);
   assert.throws(() => parseCheck("nope", {}), /nope というチェッカーはない/);
   assert.throws(() => parseCheck("max-changed-lines", { max: -1 }), /max/);
   assert.throws(() => parseCheck("added-pattern", { patterns: ["("] }), /正規表現/);
@@ -157,7 +163,7 @@ test("parseCheck explains what is wrong", () => {
     () => parseCheck("nope", {}),
     (error: Error) =>
       error.message ===
-      "check: nope というチェッカーはない（changed-paths, added-pattern, max-changed-lines, complete-diff）",
+      "check: nope というチェッカーはない（changed-paths, added-pattern, max-changed-lines, complete-diff, labels）",
   );
   assert.throws(
     () => parseCheck("changed-paths", { paths: [] }),
@@ -199,4 +205,23 @@ test("complete-diff reports files without a patch and files GitHub did not list"
     runChecks([rule("complete-diff", {})], { ...context(files.slice(0, 1)), changedFiles: 2 }).map((f) => f.path),
     ["", "big.json"],
   );
+});
+
+test("labels reports each listed label the PR carries", () => {
+  const labelled = { ...context([]), labels: ["bug", "approve-gate/human", "wip"] };
+  assert.deepEqual(
+    runChecks([rule("labels", { names: ["approve-gate/human", "wip", "absent"] })], labelled).map((f) => [
+      f.path,
+      f.line,
+      f.message,
+    ]),
+    [
+      ["", null, "ラベル approve-gate/human が付いている"],
+      ["", null, "ラベル wip が付いている"],
+    ],
+  );
+  assert.deepEqual(runChecks([rule("labels", { names: ["absent"] })], labelled), []);
+  assert.equal(runChecks([rule("labels", { names: ["wip"], message: "WIP" })], labelled)[0]?.message, "WIP");
+  assert.throws(() => parseCheck("labels", { names: [] }), /names/);
+  assert.throws(() => parseCheck("labels", { names: [""] }), /names\.0/);
 });
