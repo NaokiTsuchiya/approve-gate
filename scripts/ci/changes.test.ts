@@ -34,6 +34,7 @@ test("docs, unit tests, the lint config and mutation settings do not run the e2e
       "LICENSE",
       ".gitignore",
       ".gitleaks.toml",
+      "renovate.json",
       "src/rules.test.ts",
       "src/review.test.ts.snapshot",
       "stryker.config.json",
@@ -134,7 +135,7 @@ test("changes that cannot change a mutant's fate run no mutation testing", () =>
         "scripts/copy-rules.ts",
         "biome.json",
         ".github/workflows/audit.yml",
-        ".github/renovate.json",
+        "renovate.json",
       ],
       graph,
     ),
@@ -178,6 +179,7 @@ test("a test that imports computed paths reaches all code", () => {
 test("changes to how mutation testing runs try it on one small module", () => {
   for (const file of [
     ".mise.toml",
+    "pnpm-workspace.yaml",
     ".github/workflows/ci.yml",
     "scripts/ci/mutation.ts",
     "scripts/ci/select-jobs.ts",

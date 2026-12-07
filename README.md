@@ -151,8 +151,8 @@ gitleaks dir --redact -v   # 作業ツリー
 - CI の `changes` job が PR の差分（`scripts/ci/changes.ts`）から、`mutation` と `e2e` を走らせるか、`mutation` で何を変異させるかを決める。`e2e` は、一覧にあるファイル（README・docs、単体テストなど）だけを変えた PR でだけ省く。`mutation` は差分が結果を変えうるファイルだけを変異させる:
   - テスト以外のコード（`src/` のテスト以外と `scripts/ci/changes.ts`）: 変えたファイル
   - テスト・スナップショット・`fakes/`: それを（間接にでも）読み込むテストから、相対 import（`import type` を除く）でたどれるコード。パスを組み立てる `import()` は全コードに届くとみなす（`src/modules.test.ts`）
-  - `.mise.toml`・`ci.yml`・`scripts/ci/mutation.ts`・`select-jobs.ts`: ミュータントのない `src/handler.ts` で Stryker を起動し、初回のテスト実行だけを確かめる
-  - README・docs・e2e・`.github/` のほかのファイル・`biome.json` など: 回さない
+  - `.mise.toml`・`pnpm-workspace.yaml`・`ci.yml`・`scripts/ci/mutation.ts`・`select-jobs.ts`: ミュータントのない `src/handler.ts` で Stryker を起動し、初回のテスト実行だけを確かめる
+  - README・docs・`renovate.json`・e2e・`.github/` のほかのファイル・`biome.json` など: 回さない
   - 依存（`package.json`・`pnpm-lock.yaml`）・`tsconfig.json`・`stryker.config.json`・`rules/`・一覧にないファイル・消したテスト: 全体を回す
 
   main への push では毎回全体を回し、あるファイルの変更がほかのファイルのミュータントを生き残らせた場合もそこで見つける。依存の脆弱性は `audit.yml` が週 1 回も確かめる。required check は、すべての job（`workflows`・`dependency-review` を含む）をまとめる `ci-ok`

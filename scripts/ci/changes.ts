@@ -1,6 +1,6 @@
 import { matchesGlob, posix } from "node:path";
 
-const DOCS = ["README.md", "SECURITY.md", "LICENSE", "docs/**", ".gitignore", ".gitleaks.toml"];
+const DOCS = ["README.md", "SECURITY.md", "LICENSE", "docs/**", ".gitignore", ".gitleaks.toml", "renovate.json"];
 
 const E2E_UNAFFECTED = [...DOCS, "src/**/*.test.ts", "src/**/*.snapshot", "stryker.config.json", "biome.json"];
 
@@ -27,7 +27,13 @@ const MUTATION_UNAFFECTED = [
   "biome.json",
   ".github/**",
 ];
-const PIPELINE = [".mise.toml", ".github/workflows/ci.yml", "scripts/ci/mutation.ts", "scripts/ci/select-jobs.ts"];
+const PIPELINE = [
+  ".mise.toml",
+  "pnpm-workspace.yaml",
+  ".github/workflows/ci.yml",
+  "scripts/ci/mutation.ts",
+  "scripts/ci/select-jobs.ts",
+];
 const MUTATED = ["src/**/*.ts", "scripts/ci/changes.ts"];
 const TEST_SUPPORT = ["**/*.test.ts", "**/*.test.ts.snapshot", "fakes/**/*.ts"];
 
