@@ -2,7 +2,21 @@ import { matchesGlob, posix } from "node:path";
 
 const DOCS = ["README.md", "SECURITY.md", "LICENSE", "docs/**", ".gitignore", ".gitleaks.toml", "renovate.json"];
 
-const E2E_UNAFFECTED = [...DOCS, "src/**/*.test.ts", "src/**/*.snapshot", "stryker.config.json", "biome.json"];
+const REPORT = [
+  "scripts/ci/report.ts",
+  "scripts/ci/report.test.ts",
+  "scripts/ci/summarize.ts",
+  "scripts/ci/comment.ts",
+];
+
+const E2E_UNAFFECTED = [
+  ...DOCS,
+  ...REPORT,
+  "src/**/*.test.ts",
+  "src/**/*.snapshot",
+  "stryker.config.json",
+  "biome.json",
+];
 
 export function runsE2e(changed: readonly string[] | null): boolean {
   return changed === null || changed.some((file) => !E2E_UNAFFECTED.some((glob) => matchesGlob(file, glob)));
@@ -26,6 +40,8 @@ const MUTATION_UNAFFECTED = [
   "scripts/copy-rules.ts",
   "biome.json",
   ".github/**",
+  "scripts/ci/summarize.ts",
+  "scripts/ci/comment.ts",
 ];
 const PIPELINE = [
   ".mise.toml",
@@ -34,7 +50,7 @@ const PIPELINE = [
   "scripts/ci/mutation.ts",
   "scripts/ci/select-jobs.ts",
 ];
-const MUTATED = ["src/**/*.ts", "scripts/ci/changes.ts"];
+const MUTATED = ["src/**/*.ts", "scripts/ci/changes.ts", "scripts/ci/report.ts"];
 const TEST_SUPPORT = ["**/*.test.ts", "**/*.test.ts.snapshot", "fakes/**/*.ts"];
 
 export const SMOKE_TARGET = "src/handler.ts";

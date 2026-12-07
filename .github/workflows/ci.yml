@@ -37,6 +37,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read # checkout
+    outputs:
+      coverage: ${{ steps.coverage.outputs.markdown }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,6 +50,9 @@ jobs:
       - run: pnpm run lint
       - run: pnpm run typecheck
       - run: pnpm test
+      - id: coverage
+        if: ${{ !cancelled() }}
+        run: node scripts/ci/summarize.ts coverage
       - run: pnpm run build
 
   mutation:
@@ -57,6 +62,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read # checkout
+    outputs:
+      report: ${{ steps.report.outputs.markdown }}
+    env:
+      MUTATION_TARGETS: ${{ needs.changes.outputs.mutation-targets }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,9 +74,10 @@ jobs:
         with:
           version: 2026.11.14
       - run: pnpm install --frozen-lockfile
-      - env:
-          MUTATION_TARGETS: ${{ needs.changes.outputs.mutation-targets }}
-        run: node scripts/ci/mutation.ts
+      - run: node scripts/ci/mutation.ts
+      - id: report
+        if: ${{ !cancelled() }}
+        run: node scripts/ci/summarize.ts mutation
 
   audit:
     runs-on: ubuntu-latest
@@ -148,6 +158,34 @@ jobs:
       - run: pnpm run e2e
       - if: failure()
         run: docker compose -f e2e/compose.yaml logs
+
+  report:
+    needs: [test, mutation]
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # checkout
+      pull-requests: write # PR コメントの作成・更新
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          version: 2026.11.14
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          COVERAGE: ${{ needs.test.outputs.coverage }}
+          TEST_RESULT: ${{ needs.test.result }}
+          MUTATION: ${{ needs.mutation.outputs.report }}
+          MUTATION_RESULT: ${{ needs.mutation.result }}
+        run: node scripts/ci/comment.ts
 
   ci-ok:
     if: always()
