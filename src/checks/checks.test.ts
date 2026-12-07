@@ -92,6 +92,7 @@ test("rules without a check are left to the model", () => {
 test("parseCheck rejects unknown checkers and invalid params", () => {
   assert.deepEqual(checkerNames().sort(), [
     "added-pattern",
+    "author",
     "changed-paths",
     "complete-diff",
     "labels",
@@ -163,7 +164,7 @@ test("parseCheck explains what is wrong", () => {
     () => parseCheck("nope", {}),
     (error: Error) =>
       error.message ===
-      "check: nope というチェッカーはない（changed-paths, added-pattern, max-changed-lines, complete-diff, labels）",
+      "check: nope というチェッカーはない（changed-paths, added-pattern, max-changed-lines, complete-diff, labels, author）",
   );
   assert.throws(
     () => parseCheck("changed-paths", { paths: [] }),
@@ -224,4 +225,33 @@ test("labels reports each listed label the PR carries", () => {
   assert.equal(runChecks([rule("labels", { names: ["wip"], message: "WIP" })], labelled)[0]?.message, "WIP");
   assert.throws(() => parseCheck("labels", { names: [] }), /names/);
   assert.throws(() => parseCheck("labels", { names: [""] }), /names\.0/);
+});
+
+test("author reports once with every condition the PR meets", () => {
+  const pr = { ...context([]), author: "Renovate[bot]", authorType: "Bot", headRef: "claude/fix-1", fork: true };
+  const messages = (params: unknown, ctx = pr) => runChecks([rule("author", params)], ctx).map((f) => f.message);
+  assert.deepEqual(messages({ logins: ["renovate[bot]"], types: ["Bot"], fork: true, branches: ["claude/**"] }), [
+    "作者が Renovate[bot]、作者の種類が Bot、fork からの PR、ブランチが claude/fix-1",
+  ]);
+  assert.deepEqual(messages({ logins: ["someone"], types: ["User"], branches: ["main"] }), []);
+  assert.deepEqual(messages({ fork: true }, { ...pr, fork: false }), []);
+  assert.deepEqual(messages({ types: ["Organization", "Bot"] }), ["作者の種類が Bot"]);
+  assert.deepEqual(messages({ branches: ["x", "claude/*"] }), ["ブランチが claude/fix-1"]);
+  assert.deepEqual(messages({ logins: ["x", "RENOVATE[BOT]"], message: "bot" }), ["bot"]);
+  const [hit] = runChecks([rule("author", { fork: true })], pr);
+  assert.deepEqual(hit, { rule_id: "author", path: "", line: null, message: "fork からの PR", source: "check" });
+});
+
+test("author needs at least one condition and rejects empty lists", () => {
+  assert.throws(() => parseCheck("author", {}), /logins・types・fork・branches のどれかを指定する/);
+  assert.throws(() => parseCheck("author", { message: "m" }), /どれか/);
+  assert.throws(() => parseCheck("author", { fork: false }), /fork/);
+  assert.throws(() => parseCheck("author", { logins: [] }), /logins/);
+  assert.throws(() => parseCheck("author", { logins: [""] }), /logins\.0/);
+  assert.throws(() => parseCheck("author", { types: [] }), /types/);
+  assert.throws(() => parseCheck("author", { types: ["Robot"] }), /types\.0/);
+  assert.throws(() => parseCheck("author", { branches: [] }), /branches/);
+  assert.throws(() => parseCheck("author", { branches: [""] }), /branches\.0/);
+  for (const params of [{ logins: ["a"] }, { types: ["Bot"] }, { fork: true }, { branches: ["a"] }])
+    assert.deepEqual(parseCheck("author", params).params, params);
 });
