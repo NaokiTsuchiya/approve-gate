@@ -3,3 +3,8 @@ minimumReleaseAge: 4320 # 3 days
 allowBuilds:
   esbuild: true
 trustPolicy: no-downgrade
+
+overrides:
+  cross-spawn@<7.1.1: ^7.1.2 # GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f
+  minimatch@>=7 <11.0.8: ^11.0.10 # GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4
+  qs@<6.16.1: ^6.17.1 # GHSA-q8mj-m7cp-5q26, GHSA-x5fp-wj9c-mxmx, GHSA-4mjr-xmp4-gh2g, GHSA-6pq8-jhm2-2vcw
