@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { FakeFile, FakePullRequest } from "../fakes/github.ts";
+import type { FakeFile, FakePullRequest, FakeReview } from "../fakes/github.ts";
 import { withFakes } from "../fakes/msw.ts";
 import { GitHub, type PullRequest } from "./github.ts";
 import type { Annotation, ChangedFile, Outcome } from "./verdict.ts";
@@ -176,7 +176,10 @@ test("errors are raised with the status, except a missing file", () =>
 test("approve submits an approving review on the given commit", () =>
   withFakes(async ({ github: fake }) => {
     await new GitHub("tok", "o", "r").approve(3, "head", "ok");
-    assert.deepEqual(fake.reviews("o", "r", 3), [{ commit_id: "head", event: "APPROVE", body: "ok" }]);
+    assert.deepEqual(
+      fake.reviews("o", "r", 3).map(({ commit_id, event, body, state }) => ({ commit_id, event, body, state })),
+      [{ commit_id: "head", event: "APPROVE", body: "ok", state: "APPROVED" }],
+    );
   }));
 
 test("files stops at 3000 files", () =>
@@ -189,4 +192,46 @@ test("files stops at 3000 files", () =>
     );
     assert.equal((await new GitHub("tok", "o", "r").files(3)).length, 3000);
     assert.equal(fake.requests.length, 30);
+  }));
+
+test("dismissApprovals dismisses only approving reviews by a bot that carry the marker, across pages", () =>
+  withFakes(async ({ github: fake }) => {
+    const bot = { login: "approve-gate[bot]", type: "Bot" };
+    const review = (body: string, state: FakeReview["state"], user: FakeReview["user"]) =>
+      fake.addReview("o", "r", 3, { commit_id: "c", event: "APPROVE", body, state, user }).id;
+    for (let i = 0; i < 100; i++) review("other", "COMMENTED", bot);
+    const ours = review("<!-- m -->\nok", "APPROVED", bot);
+    review("<!-- m -->\nok", "APPROVED", { login: "human", type: "User" });
+    review("<!-- m -->\nok", "COMMENTED", bot);
+    review("<!-- m -->\nok", "DISMISSED", bot);
+    review("<!-- m -->\nok", "APPROVED", null);
+    review("ok <!-- m -->", "APPROVED", bot);
+    const second = review("<!-- m -->", "APPROVED", bot);
+
+    assert.deepEqual(await new GitHub("tok", "o", "r").dismissApprovals(3, "<!-- m -->", "取り下げ"), [ours, second]);
+    const dismissed = fake.reviews("o", "r", 3).filter((r) => r.state === "DISMISSED" && r.dismissal);
+    assert.deepEqual(
+      dismissed.map((r) => [r.id, r.dismissal]),
+      [
+        [ours, "取り下げ"],
+        [second, "取り下げ"],
+      ],
+    );
+    assert.deepEqual(
+      fake.requests.filter((r) => r.method === "PUT").map((r) => [r.path, r.body]),
+      [
+        [`/repos/o/r/pulls/3/reviews/${ours}/dismissals`, { message: "取り下げ", event: "DISMISS" }],
+        [`/repos/o/r/pulls/3/reviews/${second}/dismissals`, { message: "取り下げ", event: "DISMISS" }],
+      ],
+    );
+    assert.deepEqual(
+      fake.requests.filter((r) => r.method === "GET").map((r) => r.path),
+      ["/repos/o/r/pulls/3/reviews?per_page=100&page=1", "/repos/o/r/pulls/3/reviews?per_page=100&page=2"],
+    );
+  }));
+
+test("dismissApprovals with nothing to dismiss reads one page and dismisses nothing", () =>
+  withFakes(async ({ github: fake }) => {
+    assert.deepEqual(await new GitHub("tok", "o", "r").dismissApprovals(3, "<!-- m -->", "x"), []);
+    assert.equal(fake.requests.length, 1);
   }));

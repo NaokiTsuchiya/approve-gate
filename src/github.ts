@@ -128,6 +128,29 @@ export class GitHub {
     await this.request("POST", `/pulls/${number}/reviews`, { body: { commit_id: headSha, event: "APPROVE", body } });
   }
 
+  async dismissApprovals(number: number, marker: string, message: string): Promise<number[]> {
+    const ids: number[] = [];
+    for (let page = 1; ; page++) {
+      const response = await this.request("GET", `/pulls/${number}/reviews?per_page=100&page=${page}`);
+      const reviews = (await response.json()) as {
+        id: number;
+        state: string;
+        body: string;
+        user: { type: string } | null;
+      }[];
+      ids.push(
+        ...reviews
+          .filter((r) => r.state === "APPROVED" && r.user?.type === "Bot" && r.body.startsWith(marker))
+          .map((r) => r.id),
+      );
+      if (reviews.length < 100) break;
+    }
+    for (const id of ids) {
+      await this.request("PUT", `/pulls/${number}/reviews/${id}/dismissals`, { body: { message, event: "DISMISS" } });
+    }
+    return ids;
+  }
+
   async upsertComment(number: number, existing: number | null, body: string): Promise<void> {
     if (existing) await this.request("PATCH", `/issues/comments/${existing}`, { body: { body } });
     else await this.request("POST", `/issues/${number}/comments`, { body: { body } });

@@ -16,6 +16,8 @@ interface FakeOptions {
   failComments?: boolean;
   failApprove?: boolean;
   config?: string;
+  approvals?: number[];
+  failDismiss?: boolean;
 }
 
 function setup(options: FakeOptions = {}) {
@@ -24,6 +26,7 @@ function setup(options: FakeOptions = {}) {
   const comments: { existing: number | null; body: string }[] = [];
   const approvals: string[] = [];
   const reviewed: string[] = [];
+  const dismissals: { marker: string; message: string }[] = [];
   const github: GitHubClient = {
     pull: async () => ({
       number: 1,
@@ -61,6 +64,12 @@ function setup(options: FakeOptions = {}) {
       events.push(`approve ${headSha}`);
       approvals.push(body);
     },
+    dismissApprovals: async (_number, marker, message) => {
+      if (options.failDismiss) throw new Error("dismiss failed");
+      events.push("dismiss");
+      dismissals.push({ marker, message });
+      return options.approvals ?? [];
+    },
   };
   const logs: Record<string, unknown>[] = [];
   const deps: WorkerDeps = {
@@ -73,14 +82,14 @@ function setup(options: FakeOptions = {}) {
     standardRules: () => [{ id: "s", title: "S", severity: "human", locked: false, body: "", source: "standard" }],
     log: (entry) => logs.push(entry),
   };
-  return { deps, events, finished, comments, logs, approvals, reviewed };
+  return { deps, events, finished, comments, logs, approvals, reviewed, dismissals };
 }
 
 test("a clean PR gets a successful check run and no comment", async () => {
   const { deps, events, finished, comments, approvals, reviewed } = setup();
   assert.deepEqual(await processJob(job, deps), { verdict: "approve", costUsd: 0.2 });
   assert.deepEqual(reviewed, ["o/r"]);
-  assert.deepEqual(approvals, ["approve-gate: 低リスクと判定したので承認する。"]);
+  assert.deepEqual(approvals, ["<!-- approve-gate -->\napprove-gate: 低リスクと判定したので承認する。"]);
   assert.deepEqual(events, ["start", "finish", "approve head"]);
   assert.equal(finished[0]?.conclusion, "success");
   assert.equal(comments.length, 0);
@@ -103,7 +112,7 @@ test("findings are reported on the check run and as a comment", async () => {
     }),
   });
   assert.deepEqual(await processJob(job, deps), { verdict: "needs_human", costUsd: 0.2 });
-  assert.deepEqual(events, ["start", "finish"]);
+  assert.deepEqual(events, ["start", "finish", "dismiss"]);
   assert.equal(finished[0]?.conclusion, "action_required");
   assert.equal(comments.length, 1);
   assert.equal(comments[0]?.existing, null);
@@ -140,7 +149,7 @@ test("a failing review closes the check run as needing a human instead of retryi
     },
   });
   assert.deepEqual(await processJob(job, deps), { error: "credit balance is too low" });
-  assert.deepEqual(events, ["start", "finish"]);
+  assert.deepEqual(events, ["start", "finish", "dismiss"]);
   assert.deepEqual(logs, [{ job, error: "credit balance is too low" }]);
   assert.equal(finished[0]?.conclusion, "action_required");
   assert.match(finished[0]?.summary, /credit balance is too low/);
@@ -181,7 +190,7 @@ test("processRecords reports only records that failed before a check run existed
 test("observe mode records the verdict on a neutral check run without approving or commenting", async () => {
   const { deps, events, finished, comments, logs } = setup({ config: "mode: observe\n" });
   assert.deepEqual(await processJob(job, deps), { verdict: "approve", costUsd: 0.2 });
-  assert.deepEqual(events, ["start", "finish"]);
+  assert.deepEqual(events, ["start", "finish", "dismiss"]);
   assert.equal(finished[0]?.conclusion, "neutral");
   assert.equal(finished[0]?.title, "observe: 承認");
   assert.equal(comments.length, 0);
@@ -201,4 +210,45 @@ test("enforce mode logs its mode with the verdict", async () => {
   const { deps, logs } = setup();
   await processJob(job, deps);
   assert.deepEqual(logs, [{ job, verdict: "approve", mode: "enforce", costUsd: 0.2 }]);
+});
+
+test("a verdict other than approve dismisses the gate's earlier approvals", async () => {
+  const { deps, events, dismissals, logs } = setup({
+    approvals: [31, 32],
+    review: async () => ({ summary: "", findings: [], needsHumanReason: "unclear", costUsd: 0 }),
+  });
+  await processJob({ ...job, rerun: true }, deps);
+  assert.deepEqual(events, ["start", "finish", "dismiss"]);
+  assert.deepEqual(dismissals, [
+    {
+      marker: "<!-- approve-gate -->",
+      message: "approve-gate: head の判定が「人に委ねる」になったので、approve-gate の承認を取り下げる。",
+    },
+  ]);
+  assert.deepEqual(logs[0], { job: { ...job, rerun: true }, dismissed: [31, 32] });
+});
+
+test("nothing is logged when there was no approval to dismiss, and an approval dismisses nothing", async () => {
+  const human = setup({ review: async () => ({ summary: "", findings: [], needsHumanReason: "x", costUsd: 0 }) });
+  await processJob(job, human.deps);
+  assert.ok(!human.logs.some((l) => "dismissed" in l));
+  const clean = setup({ approvals: [1] });
+  await processJob(job, clean.deps);
+  assert.deepEqual(clean.dismissals, []);
+});
+
+test("a failed dismissal is logged and does not change the check run", async () => {
+  const { deps, finished, logs } = setup({
+    failDismiss: true,
+    review: async () => ({ summary: "", findings: [], needsHumanReason: "x", costUsd: 0 }),
+  });
+  assert.deepEqual(await processJob(job, deps), { verdict: "needs_human", costUsd: 0 });
+  assert.equal(finished[0]?.conclusion, "action_required");
+  assert.match(String(logs.find((l) => "dismissError" in l)?.dismissError), /dismiss failed/);
+});
+
+test("a draft also dismisses earlier approvals", async () => {
+  const { deps, events } = setup({ pr: { draft: true } });
+  await processJob(job, deps);
+  assert.deepEqual(events, ["start", "finish", "dismiss"]);
 });

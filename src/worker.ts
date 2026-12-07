@@ -13,7 +13,16 @@ import {
 
 export type GitHubClient = Pick<
   GitHub,
-  "pull" | "files" | "fileAt" | "hasCheck" | "startCheck" | "finishCheck" | "findComment" | "upsertComment" | "approve"
+  | "pull"
+  | "files"
+  | "fileAt"
+  | "hasCheck"
+  | "startCheck"
+  | "finishCheck"
+  | "findComment"
+  | "upsertComment"
+  | "approve"
+  | "dismissApprovals"
 >;
 
 export interface WorkerDeps {
@@ -44,9 +53,23 @@ async function comment(github: GitHubClient, job: Job, outcome: Outcome, deps: W
 
 async function approve(github: GitHubClient, job: Job, deps: WorkerDeps): Promise<void> {
   try {
-    await github.approve(job.number, job.headSha, "approve-gate: 低リスクと判定したので承認する。");
+    await github.approve(job.number, job.headSha, `${COMMENT_MARKER}\napprove-gate: 低リスクと判定したので承認する。`);
   } catch (error) {
     deps.log({ job, approveError: String(error) });
+  }
+}
+
+async function settleApproval(github: GitHubClient, job: Job, outcome: Outcome, deps: WorkerDeps): Promise<void> {
+  if (outcome.conclusion === "success") return approve(github, job, deps);
+  try {
+    const dismissed = await github.dismissApprovals(
+      job.number,
+      COMMENT_MARKER,
+      `approve-gate: ${job.headSha} の判定が「${outcome.title}」になったので、approve-gate の承認を取り下げる。`,
+    );
+    if (dismissed.length > 0) deps.log({ job, dismissed });
+  } catch (error) {
+    deps.log({ job, dismissError: String(error) });
   }
 }
 
@@ -69,7 +92,7 @@ export async function processJob(job: Job, deps: WorkerDeps): Promise<JobResult>
     });
     const outcome = result.mode === "observe" ? observed(result.outcome) : result.outcome;
     await github.finishCheck(checkId, outcome);
-    if (outcome.conclusion === "success") await approve(github, job, deps);
+    await settleApproval(github, job, outcome, deps);
     await comment(github, job, outcome, deps);
     deps.log({ job, verdict: result.outcome.verdict, mode: result.mode, costUsd: result.costUsd });
     return { verdict: result.outcome.verdict, costUsd: result.costUsd };
@@ -78,6 +101,7 @@ export async function processJob(job: Job, deps: WorkerDeps): Promise<JobResult>
     deps.log({ job, error: message });
     const outcome = humanOutcome(`gate がエラーで止まった: ${message}\n\nやり直すときは check run の Re-run を使う。`);
     await github.finishCheck(checkId, outcome);
+    await settleApproval(github, job, outcome, deps);
     await comment(github, job, outcome, deps);
     return { error: message };
   }
