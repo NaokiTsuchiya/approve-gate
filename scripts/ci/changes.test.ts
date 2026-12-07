@@ -42,6 +42,10 @@ test("docs, unit tests, the lint config and mutation settings do not run the e2e
       "evals/injection/control-typo.yaml",
       "scripts/eval/run.ts",
       "scripts/eval/cases.test.ts",
+      "scripts/ci/report.ts",
+      "scripts/ci/report.test.ts",
+      "scripts/ci/summarize.ts",
+      "scripts/ci/comment.ts",
     ]),
     false,
   );
@@ -124,6 +128,10 @@ const graph = new Map<string, Imports>([
   ["scripts/ci/select-jobs.ts", ["scripts/ci/changes.ts"]],
   ["scripts/eval/cases.ts", ["src/z.ts"]],
   ["scripts/eval/cases.test.ts", ["scripts/eval/cases.ts", "src/a.ts"]],
+  ["scripts/ci/report.ts", []],
+  ["scripts/ci/report.test.ts", ["scripts/ci/report.ts"]],
+  ["scripts/ci/summarize.ts", ["scripts/ci/report.ts"]],
+  ["scripts/ci/comment.ts", ["scripts/ci/report.ts"]],
 ]);
 
 test("changes that cannot change a mutant's fate run no mutation testing", () => {
@@ -143,6 +151,8 @@ test("changes that cannot change a mutant's fate run no mutation testing", () =>
         "renovate.json",
         "evals/injection/control-typo.yaml",
         "scripts/eval/run.ts",
+        "scripts/ci/summarize.ts",
+        "scripts/ci/comment.ts",
       ],
       graph,
     ),
@@ -154,6 +164,7 @@ test("changes that cannot change a mutant's fate run no mutation testing", () =>
 test("changed code is mutated by itself", () => {
   assert.deepEqual(mutationTargets(["src/z.ts", "README.md", "src/c.ts"], graph), ["src/c.ts", "src/z.ts"]);
   assert.deepEqual(mutationTargets(["scripts/ci/changes.ts"], graph), ["scripts/ci/changes.ts"]);
+  assert.deepEqual(mutationTargets(["scripts/ci/report.ts"], graph), ["scripts/ci/report.ts"]);
 });
 
 test("deleted code has nothing left to mutate", () => {
@@ -164,6 +175,7 @@ test("a changed test mutates the code it reaches through imports", () => {
   assert.deepEqual(mutationTargets(["src/z.test.ts", "src/a.test.ts"], graph), ["src/a.ts", "src/b.ts", "src/z.ts"]);
   assert.deepEqual(mutationTargets(["src/a.test.ts.snapshot"], graph), ["src/a.ts", "src/b.ts"]);
   assert.deepEqual(mutationTargets(["scripts/ci/changes.test.ts"], graph), ["scripts/ci/changes.ts"]);
+  assert.deepEqual(mutationTargets(["scripts/ci/report.test.ts"], graph), ["scripts/ci/report.ts"]);
   assert.deepEqual(mutationTargets(["src/z.snapshot.test.ts"], graph), ["src/c.ts"]);
   assert.deepEqual(mutationTargets(["scripts/eval/cases.test.ts"], graph), ["src/a.ts", "src/b.ts", "src/z.ts"]);
   assert.deepEqual(mutationTargets(["scripts/eval/cases.ts"], graph), ["src/a.ts", "src/b.ts", "src/z.ts"]);
@@ -177,6 +189,7 @@ test("a changed fake mutates the code of every test that uses it, directly or no
 test("a test that imports computed paths reaches all code", () => {
   assert.deepEqual(mutationTargets(["src/modules.test.ts"], graph), [
     "scripts/ci/changes.ts",
+    "scripts/ci/report.ts",
     "src/a.ts",
     "src/b.ts",
     "src/c.ts",
