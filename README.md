@@ -119,7 +119,14 @@ pnpm run build
 - `pnpm test`: 単体テスト。`src/` の行・分岐・関数のカバレッジが 100% でなければ落ちる（`src/modules.test.ts` が `src/` のすべてのモジュールを読み込むので、テストのないファイルも数に入る）。GitHub と Claude API は `fakes/` の偽物（状態を持ち、型は `@octokit/openapi-types` と SDK の型から取る）を MSW で差し込む。ネットワークには出ない
 - `pnpm run test:mutation`: `src/` のミューテーションテスト（Stryker）。生き残ったミュータントが 1 つでもあれば落ちる（`stryker.config.json` の `thresholds.break: 100`）。実行中は `src/` のファイルが書き換わるので、ほかの作業をしない。結果は `reports/mutation/index.html`
 - プロパティベーステスト（`src/properties.test.ts`、fast-check）: 差分の行番号、チェッカー、ルールのマージ（locked のルールは repo の設定で弱められない）、判定、webhook の読み取りを、ランダムな入力で確かめる。`pnpm test` に含まれる
-- CI の `changes` job が PR の差分（`scripts/ci/changes.ts`）から、`mutation` と `e2e` を走らせるかを決める。一覧にあるファイル（README・docs、e2e にとっての単体テストなど）だけを変えた PR でだけ省き、一覧にないファイルが 1 つでも変われば走らせる。テスト以外のコード（`src/` のテスト以外と `scripts/ci/changes.ts`）だけを変えた PR では、`mutation` を変えたファイルだけに絞る。テスト・`fakes/`・設定・依存を変えた PR と main への push では全体を回す。依存の脆弱性は `audit.yml` が週 1 回も確かめる。required check は、すべての job をまとめる `ci-ok`
+- CI の `changes` job が PR の差分（`scripts/ci/changes.ts`）から、`mutation` と `e2e` を走らせるか、`mutation` で何を変異させるかを決める。`e2e` は、一覧にあるファイル（README・docs、単体テストなど）だけを変えた PR でだけ省く。`mutation` は差分が結果を変えうるファイルだけを変異させる:
+  - テスト以外のコード（`src/` のテスト以外と `scripts/ci/changes.ts`）: 変えたファイル
+  - テスト・スナップショット・`fakes/`: それを（間接にでも）読み込むテストから、相対 import（`import type` を除く）でたどれるコード。パスを組み立てる `import()` は全コードに届くとみなす（`src/modules.test.ts`）
+  - `.mise.toml`・`ci.yml`・`scripts/ci/mutation.ts`・`select-jobs.ts`: ミュータントのない `src/handler.ts` で Stryker を起動し、初回のテスト実行だけを確かめる
+  - README・docs・e2e・`.github/` のほかのファイル・`biome.json` など: 回さない
+  - 依存（`package.json`・`pnpm-lock.yaml`）・`tsconfig.json`・`stryker.config.json`・`rules/`・一覧にないファイル・消したテスト: 全体を回す
+
+  main への push では毎回全体を回し、あるファイルの変更がほかのファイルのミュータントを生き残らせた場合もそこで見つける。依存の脆弱性は `audit.yml` が週 1 回も確かめる。required check は、すべての job をまとめる `ci-ok`
 - `pnpm run e2e`: docker compose で MiniStack（SQS・SSM・Lambda）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる
 
 ```sh
