@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { type Imports, importsOf, mutationTargets, runsE2e, SMOKE_TARGET } from "./changes.ts";
 
@@ -56,7 +57,7 @@ test("relative imports are resolved from the importing file", () => {
         'export { defineChecker } from "./checker.ts";',
         "export type Shape = { kind: number };",
         'import "./side-effect.ts";',
-        'const lazy = await import("./lazy.ts");',
+        'const lazy = await import\u0028"./lazy.ts");',
       ].join("\n"),
     ),
     [
@@ -87,10 +88,17 @@ test("type-only imports are erased at run time and are not followed", () => {
 });
 
 test("an import whose path is computed may load any module", () => {
-  assert.equal(importsOf("src/modules.test.ts", "for (const m of ms) await import(`./` + m);"), "any");
-  assert.equal(importsOf("src/a.ts", "await import(name);"), "any");
-  assert.equal(importsOf("src/a.ts", "await import(\n  name,\n);"), "any");
-  assert.deepEqual(importsOf("src/a.ts", 'await import(\n  "./b.ts"\n);'), ["src/b.ts"]);
+  assert.equal(importsOf("src/modules.test.ts", "for (const m of ms) await import\u0028`./` + m);"), "any");
+  assert.equal(importsOf("src/a.ts", "await import\u0028name);"), "any");
+  assert.equal(importsOf("src/a.ts", "await import\u0028\n  name,\n);"), "any");
+  assert.deepEqual(importsOf("src/a.ts", 'await import\u0028\n  "./b.ts"\n);'), ["src/b.ts"]);
+});
+
+test("the sources quoted in these tests are not read as this file's imports", () => {
+  assert.deepEqual(
+    importsOf("scripts/ci/changes.test.ts", readFileSync(import.meta.filename, "utf8")).at(0),
+    "scripts/ci/changes.ts",
+  );
 });
 
 const graph = new Map<string, Imports>([
