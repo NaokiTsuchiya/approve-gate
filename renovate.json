@@ -4,6 +4,7 @@
   "timezone": "Asia/Tokyo",
   "minimumReleaseAge": "3 days",
   "internalChecksFilter": "strict",
+  "osvVulnerabilityAlerts": true,
   "rebaseWhen": "behind-base-branch",
   "vulnerabilityAlerts": {
     "minimumReleaseAge": "0 days",
