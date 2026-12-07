@@ -7,7 +7,7 @@
     "node": ">=26"
   },
   "scripts": {
-    "test": "node --test --experimental-test-coverage --test-coverage-include='src/**/*.ts' --test-coverage-include=scripts/ci/changes.ts --test-coverage-exclude='**/*.test.ts' --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 'src/**/*.test.ts' 'scripts/**/*.test.ts'",
+    "test": "node --test --experimental-test-coverage --test-coverage-include='src/**/*.ts' --test-coverage-include=scripts/ci/changes.ts --test-coverage-include=scripts/ci/report.ts --test-coverage-exclude='**/*.test.ts' --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=lcov.info 'src/**/*.test.ts' 'scripts/**/*.test.ts'",
     "test:mutation": "stryker run",
     "e2e": "node --test 'e2e/**/*.test.ts'",
     "e2e:up": "docker compose -f e2e/compose.yaml up -d --wait --build",
