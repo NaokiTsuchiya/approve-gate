@@ -29,6 +29,7 @@ test("docs, unit tests, the lint config and mutation settings do not run the e2e
   assert.equal(
     runsE2e([
       "README.md",
+      "SECURITY.md",
       "docs/architecture.md",
       "LICENSE",
       ".gitignore",
@@ -124,6 +125,7 @@ test("changes that cannot change a mutant's fate run no mutation testing", () =>
     mutationTargets(
       [
         "README.md",
+        "SECURITY.md",
         "docs/architecture.md",
         ".gitignore",
         ".gitleaks.toml",

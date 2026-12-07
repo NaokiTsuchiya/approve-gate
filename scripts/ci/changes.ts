@@ -1,6 +1,6 @@
 import { matchesGlob, posix } from "node:path";
 
-const DOCS = ["README.md", "LICENSE", "docs/**", ".gitignore", ".gitleaks.toml"];
+const DOCS = ["README.md", "SECURITY.md", "LICENSE", "docs/**", ".gitignore", ".gitleaks.toml"];
 
 const E2E_UNAFFECTED = [...DOCS, "src/**/*.test.ts", "src/**/*.snapshot", "stryker.config.json", "biome.json"];
 
