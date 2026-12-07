@@ -72,6 +72,20 @@ jobs:
           version: 2026.11.14
       - run: pnpm audit --prod --audit-level low
 
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          version: 2026.11.14
+          install_args: gitleaks
+      - run: gitleaks git --redact --verbose
+
   e2e:
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
@@ -94,12 +108,13 @@ jobs:
 
   ci-ok:
     if: always()
-    needs: [changes, test, mutation, audit, e2e]
+    needs: [changes, test, mutation, audit, secrets, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions: {}
     steps:
       - if: >-
           contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') ||
-          needs.changes.result != 'success' || needs.test.result != 'success' || needs.audit.result != 'success'
+          needs.changes.result != 'success' || needs.test.result != 'success' || needs.audit.result != 'success' ||
+          needs.secrets.result != 'success'
         run: exit 1
