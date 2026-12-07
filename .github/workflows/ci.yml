@@ -5,13 +5,18 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: read # checkout
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read # checkout
     outputs:
       mutation: ${{ steps.select.outputs.mutation }}
       e2e: ${{ steps.select.outputs.e2e }}
@@ -30,6 +35,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read # checkout
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,6 +55,8 @@ jobs:
     if: needs.changes.outputs.mutation == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read # checkout
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,6 +72,8 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read # checkout
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,6 +86,8 @@ jobs:
   secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read # checkout
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,11 +99,41 @@ jobs:
           install_args: gitleaks
       - run: gitleaks git --redact --verbose
 
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # checkout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          version: 2026.11.14
+          install_args: aqua:jdx/jactionlint
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: jactionlint --online
+
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # dependency graph の比較
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: low
+
   e2e:
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read # checkout
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -108,7 +151,7 @@ jobs:
 
   ci-ok:
     if: always()
-    needs: [changes, test, mutation, audit, secrets, e2e]
+    needs: [changes, test, mutation, audit, secrets, workflows, dependency-review, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions: {}
@@ -116,5 +159,5 @@ jobs:
       - if: >-
           contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') ||
           needs.changes.result != 'success' || needs.test.result != 'success' || needs.audit.result != 'success' ||
-          needs.secrets.result != 'success'
+          needs.secrets.result != 'success' || needs.workflows.result != 'success'
         run: exit 1

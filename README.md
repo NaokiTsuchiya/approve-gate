@@ -1,5 +1,7 @@
 # approve-gate
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/NaokiTsuchiya/approve-gate/badge)](https://scorecard.dev/viewer/?uri=github.com/NaokiTsuchiya/approve-gate)
+
 pull request を自動で承認してよいかを、ルールに照らして判定する GitHub App。形で決まるルールはコードで、意味を読む必要があるルールは Claude で確かめ、App 名義の check run（`approve-gate`）で結果を返す。全体像は [docs/architecture.md](docs/architecture.md)、設計の判断は `NaokiTsuchiya/infra` の ADR-0043。
 
 ## 役割
@@ -101,7 +103,7 @@ App の権限: Checks (write)、Pull requests (write、PR へのコメント)、
 
 ## 開発
 
-Node・pnpm・gitleaks のバージョンは `.mise.toml` で決める（`mise install`）。
+Node・pnpm・gitleaks・jactionlint のバージョンは `.mise.toml` で決める（`mise install`）。
 
 ```sh
 pnpm install
@@ -112,7 +114,20 @@ pnpm run format    # Biome で整形し、直せる lint を直す
 pnpm run build
 ```
 
-`pnpm-workspace.yaml` の `minimumReleaseAge` により、公開から 7 日たっていない版は入らない。
+依存の取り込みは `pnpm-workspace.yaml` で絞る。
+
+- `minimumReleaseAge`: 公開から 3 日たっていない版は入らない（Renovate・mise も 3 日）
+- `trustPolicy: no-downgrade`: 以前の版より信頼の度合い（provenance・trusted publisher）が下がった版は入らない。乗っ取られたアカウントから手で publish された版を弾く
+- `allowBuilds`: install 時のスクリプトは一覧にあるもの（esbuild）だけが動く。pnpm 12 の既定（`strictDepBuilds`・`blockExoticSubdeps`）で、一覧にないスクリプトを持つ依存と、git や tarball の URL から来る間接依存は install を落とす
+
+### workflow とサプライチェーンの検査
+
+- `workflows` job: [jactionlint](https://github.com/jdx/jactionlint)（actionlint の fork で、zizmor の audit も持つ）で、workflow の誤りと、権限・テンプレート注入・認証情報の残留・SHA 固定などのセキュリティ上の問題を調べる。`--online` で、偽の commit SHA（impostor commit）や既知の脆弱性がある action も GitHub に問い合わせて調べる。手元では `jactionlint`（`--online` は `GH_TOKEN` か `gh` の認証を使う）
+- `dependency-review` job（PR のみ）: PR で足した依存（npm と Actions）に既知の脆弱性があれば落とす
+- workflow は全体で `permissions: {}` にし、job ごとに要る権限だけを付ける。`uses:` はすべて commit SHA で固定し、Renovate が更新する
+- `scorecard.yml`: OpenSSF Scorecard を main への push と週 1 回で回し、結果を code scanning と scorecard.dev に出す
+
+脆弱性の報告の仕方は [SECURITY.md](SECURITY.md)。
 
 ### 秘密情報の検査
 
@@ -136,11 +151,11 @@ gitleaks dir --redact -v   # 作業ツリー
 - CI の `changes` job が PR の差分（`scripts/ci/changes.ts`）から、`mutation` と `e2e` を走らせるか、`mutation` で何を変異させるかを決める。`e2e` は、一覧にあるファイル（README・docs、単体テストなど）だけを変えた PR でだけ省く。`mutation` は差分が結果を変えうるファイルだけを変異させる:
   - テスト以外のコード（`src/` のテスト以外と `scripts/ci/changes.ts`）: 変えたファイル
   - テスト・スナップショット・`fakes/`: それを（間接にでも）読み込むテストから、相対 import（`import type` を除く）でたどれるコード。パスを組み立てる `import()` は全コードに届くとみなす（`src/modules.test.ts`）
-  - `.mise.toml`・`ci.yml`・`scripts/ci/mutation.ts`・`select-jobs.ts`: ミュータントのない `src/handler.ts` で Stryker を起動し、初回のテスト実行だけを確かめる
-  - README・docs・e2e・`.github/` のほかのファイル・`biome.json` など: 回さない
+  - `.mise.toml`・`pnpm-workspace.yaml`・`ci.yml`・`scripts/ci/mutation.ts`・`select-jobs.ts`: ミュータントのない `src/handler.ts` で Stryker を起動し、初回のテスト実行だけを確かめる
+  - README・docs・`renovate.json`・e2e・`.github/` のほかのファイル・`biome.json` など: 回さない
   - 依存（`package.json`・`pnpm-lock.yaml`）・`tsconfig.json`・`stryker.config.json`・`rules/`・一覧にないファイル・消したテスト: 全体を回す
 
-  main への push では毎回全体を回し、あるファイルの変更がほかのファイルのミュータントを生き残らせた場合もそこで見つける。依存の脆弱性は `audit.yml` が週 1 回も確かめる。required check は、すべての job をまとめる `ci-ok`
+  main への push では毎回全体を回し、あるファイルの変更がほかのファイルのミュータントを生き残らせた場合もそこで見つける。依存の脆弱性は `audit.yml` が週 1 回も確かめる。required check は、すべての job（`workflows`・`dependency-review` を含む）をまとめる `ci-ok`
 - `pnpm run e2e`: docker compose で MiniStack（SQS・SSM・Lambda）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる
 
 ```sh
