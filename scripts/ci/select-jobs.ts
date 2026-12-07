@@ -1,16 +1,21 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync } from "node:fs";
-import { jobsToRun, mutationTargets } from "./changes.ts";
+import { appendFileSync, globSync, readFileSync } from "node:fs";
+import { importsOf, mutationTargets, runsE2e } from "./changes.ts";
 
 const changed =
   process.env.GITHUB_EVENT_NAME === "pull_request"
     ? execFileSync("git", ["diff", "--name-only", "HEAD^1", "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean)
     : null;
-const jobs = jobsToRun(changed);
-const targets = mutationTargets(changed)?.filter((file) => existsSync(file));
+const graph = new Map(
+  globSync(["src/**/*.ts", "fakes/**/*.ts", "scripts/ci/*.ts"]).map((file) => [
+    file,
+    importsOf(file, readFileSync(file, "utf8")),
+  ]),
+);
+const targets = mutationTargets(changed, graph);
 const outputs = {
-  mutation: jobs.mutation && targets?.length !== 0,
-  e2e: jobs.e2e,
+  mutation: targets?.length !== 0,
+  e2e: runsE2e(changed),
   "mutation-targets": targets?.join(",") ?? "",
 };
 const output = Object.entries(outputs)
