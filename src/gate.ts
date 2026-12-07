@@ -1,7 +1,7 @@
 import { runChecks } from "./checks/index.ts";
 import type { PullRequest } from "./github.ts";
 import type { PullRequestContext, ReviewResult } from "./review.ts";
-import { mergeRules, parseRepoConfig, type Rule } from "./rules.ts";
+import { type Mode, mergeRules, parseRepoConfig, type Rule } from "./rules.ts";
 import { type ChangedFile, decide, GATE_CONFIG_PATH, type Outcome } from "./verdict.ts";
 
 export interface GateDeps {
@@ -14,12 +14,14 @@ export interface GateDeps {
 export interface GateResult {
   outcome: Outcome;
   costUsd: number;
+  mode: Mode;
 }
 
 export async function runGate(repository: string, pr: PullRequest, deps: GateDeps): Promise<GateResult> {
   if (pr.draft) {
     return {
       costUsd: 0,
+      mode: "enforce",
       outcome: {
         verdict: "needs_human",
         conclusion: "neutral",
@@ -65,6 +67,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       : "機械のチェックだけで判定した。";
     return {
       costUsd: 0,
+      mode: config.mode,
       outcome: decide({ rules: ruleSet.rules, findings: checked, summary, humanReason: null, ruleWarnings }),
     };
   }
@@ -77,5 +80,5 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     humanReason: result.needsHumanReason,
     ruleWarnings,
   });
-  return { costUsd: result.costUsd, outcome };
+  return { costUsd: result.costUsd, mode: config.mode, outcome };
 }

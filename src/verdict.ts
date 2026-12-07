@@ -62,6 +62,19 @@ export function humanOutcome(reason: string): Outcome {
   };
 }
 
+export function observed(outcome: Outcome): Outcome {
+  return {
+    ...outcome,
+    conclusion: "neutral",
+    title: `observe: ${outcome.title}`,
+    summary: [
+      `observe モードなので、${outcome.title}の判定を記録しただけで、承認も人への引き渡しもしていない（\`${GATE_CONFIG_PATH}\` の \`mode\`）。`,
+      "",
+      outcome.summary,
+    ].join("\n"),
+  };
+}
+
 export function decide(input: {
   rules: Rule[];
   findings: Finding[];

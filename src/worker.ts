@@ -1,7 +1,15 @@
 import { CHECK_NAME, type Job, jobFromDelivery, type Skip, skipReason } from "./delivery.ts";
 import { type GateDeps, runGate } from "./gate.ts";
 import type { GitHub } from "./github.ts";
-import { COMMENT_MARKER, commentBody, humanOutcome, type Outcome, shouldComment, type Verdict } from "./verdict.ts";
+import {
+  COMMENT_MARKER,
+  commentBody,
+  humanOutcome,
+  type Outcome,
+  observed,
+  shouldComment,
+  type Verdict,
+} from "./verdict.ts";
 
 export type GitHubClient = Pick<
   GitHub,
@@ -59,10 +67,11 @@ export async function processJob(job: Job, deps: WorkerDeps): Promise<JobResult>
       standardRules: deps.standardRules,
       review: deps.review,
     });
-    await github.finishCheck(checkId, result.outcome);
-    if (result.outcome.verdict === "approve") await approve(github, job, deps);
-    await comment(github, job, result.outcome, deps);
-    deps.log({ job, verdict: result.outcome.verdict, costUsd: result.costUsd });
+    const outcome = result.mode === "observe" ? observed(result.outcome) : result.outcome;
+    await github.finishCheck(checkId, outcome);
+    if (outcome.conclusion === "success") await approve(github, job, deps);
+    await comment(github, job, outcome, deps);
+    deps.log({ job, verdict: result.outcome.verdict, mode: result.mode, costUsd: result.costUsd });
     return { verdict: result.outcome.verdict, costUsd: result.costUsd };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

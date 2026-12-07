@@ -15,6 +15,7 @@ interface FakeOptions {
   review?: () => Promise<ReviewResult>;
   failComments?: boolean;
   failApprove?: boolean;
+  config?: string;
 }
 
 function setup(options: FakeOptions = {}) {
@@ -38,7 +39,7 @@ function setup(options: FakeOptions = {}) {
       ...options.pr,
     }),
     files: async () => [{ filename: "a.ts", additions: 1, deletions: 0, patch: "+x" }],
-    fileAt: async () => null,
+    fileAt: async () => options.config ?? null,
     hasCheck: async () => options.hasCheck ?? false,
     startCheck: async () => {
       events.push("start");
@@ -175,4 +176,29 @@ test("processRecords reports only records that failed before a check run existed
   ];
   assert.deepEqual(await processRecords(records, failing), ["bad"]);
   assert.deepEqual(await processRecords(records, deps), []);
+});
+
+test("observe mode records the verdict on a neutral check run without approving or commenting", async () => {
+  const { deps, events, finished, comments, logs } = setup({ config: "mode: observe\n" });
+  assert.deepEqual(await processJob(job, deps), { verdict: "approve", costUsd: 0.2 });
+  assert.deepEqual(events, ["start", "finish"]);
+  assert.equal(finished[0]?.conclusion, "neutral");
+  assert.equal(finished[0]?.title, "observe: 承認");
+  assert.equal(comments.length, 0);
+  assert.deepEqual(logs, [{ job, verdict: "approve", mode: "observe", costUsd: 0.2 }]);
+
+  const human = setup({
+    config: "mode: observe\n",
+    review: async () => ({ summary: "", findings: [], needsHumanReason: "unclear", costUsd: 0 }),
+  });
+  assert.deepEqual(await processJob(job, human.deps), { verdict: "needs_human", costUsd: 0 });
+  assert.equal(human.finished[0]?.conclusion, "neutral");
+  assert.equal(human.finished[0]?.title, "observe: 人に委ねる");
+  assert.equal(human.comments.length, 0);
+});
+
+test("enforce mode logs its mode with the verdict", async () => {
+  const { deps, logs } = setup();
+  await processJob(job, deps);
+  assert.deepEqual(logs, [{ job, verdict: "approve", mode: "enforce", costUsd: 0.2 }]);
 });

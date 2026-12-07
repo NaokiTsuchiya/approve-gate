@@ -115,6 +115,7 @@ test("draft PRs are not reviewed", async () => {
   const { pr, deps, calls } = setup({ pr: { draft: true } });
   assert.deepEqual(await runGate("o/r", pr, deps), {
     costUsd: 0,
+    mode: "enforce",
     outcome: {
       verdict: "needs_human",
       conclusion: "neutral",
@@ -255,4 +256,18 @@ test("files GitHub could not show go to a human without calling the model", asyn
 
   const noPatch = setup({ changed: [{ filename: "big.json", additions: 50, deletions: 0 }] });
   assert.equal((await runGate("o/r", noPatch.pr, noPatch.deps)).outcome.verdict, "needs_human");
+});
+
+test("the mode comes from the base config, whether or not the model is called", async () => {
+  const modelCalled = setup({ config: "mode: observe\n" });
+  assert.equal((await runGate("o/r", modelCalled.pr, modelCalled.deps)).mode, "observe");
+  const checksOnly = setup({
+    config: "mode: observe\n",
+    changed: [{ filename: "a.ts", additions: 500, deletions: 0 }],
+  });
+  const result = await runGate("o/r", checksOnly.pr, checksOnly.deps);
+  assert.equal(result.mode, "observe");
+  assert.equal(checksOnly.calls.review, 0);
+  const enforced = setup();
+  assert.equal((await runGate("o/r", enforced.pr, enforced.deps)).mode, "enforce");
 });
