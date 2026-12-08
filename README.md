@@ -17,7 +17,7 @@ CI の完了は待たない。gate は「人が見なくてよいか」、CI は
 | 承認 | `success`（App が approve のレビューを付ける） | 当てはまるルールがない、または `warning` のルールだけ |
 | 人に委ねる | `action_required` | `human` のルールに当てはまる、Claude が判断できない、gate がエラーで止まった（API のクレジット切れを含む） |
 | — | `neutral` | draft（Ready for review で判定する） |
-| observe の記録 | `neutral`（タイトルが `observe: 承認` / `observe: 人に委ねる`） | `mode: observe` のリポジトリ、または kill switch が `observe`。判定は記録するが approve もコメントもしない |
+| observe の記録 | `neutral`（タイトルが `observe: 承認` / `observe: 人に委ねる`） | `mode: observe` のリポジトリ、または kill switch の `observe_all`。判定は記録するが approve もコメントもしない |
 
 `neutral` は required check を通る。observe モードは、gate を required にする前の試運転に使う（承認のために人の approve が要る設定なら、observe の間は人がレビューする）。
 
@@ -115,13 +115,8 @@ EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm 
 | `RULES_DIR` | 標準ルールの置き場（既定は作業ディレクトリの `rules`） |
 | `GITHUB_API_URL` | GitHub API の URL（既定 `https://api.github.com`。e2e で偽物に向ける） |
 | `ANTHROPIC_BASE_URL` | Anthropic API の URL（SDK が読む。e2e で偽物に向ける） |
-| `GATE_SWITCH_PARAMETER` | kill switch の SSM パラメーター名（省略すると常に `on`）。値は `on` / `observe` / `off` |
-
-kill switch は、Lambda を作り直さずに gate を止めるためのもの。パラメーターは判定のたびに読む（キャッシュしない）。`off` なら Claude を呼ばずにすべての PR を人に委ね、`observe` ならすべてのリポジトリを observe モードにする。読めないときや、値が 3 つのどれでもないときは人に委ねる。
-
-```sh
-aws ssm put-parameter --name <GATE_SWITCH_PARAMETER> --value off --overwrite
-```
+| `APPCONFIG_APPLICATION` / `APPCONFIG_ENVIRONMENT` / `APPCONFIG_PROFILE` | kill switch の feature flag を置く AppConfig のアプリケーション・環境・構成プロファイル（3 つそろえる。省略すると kill switch なし） |
+| `APPCONFIG_AGENT_URL` | AppConfig Agent の URL（既定 `http://localhost:2772`、Lambda extension の既定のポート） |
 
 環境変数は起動時に検証し、不正なら Lambda の初期化で落ちる。SSM の値が空なら、空の秘密値として使わずにエラーにする。
 
@@ -132,6 +127,26 @@ API の利用額の上限は Anthropic 側（前払いのクレジットと Cons
 App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss)、Contents (read)。購読するイベント: Pull request、Check run。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`。マージされた `closed` はログに残すだけ。
 
 ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`skipped`・`error`・`dismissed`・`merged` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
+
+### kill switch（AppConfig の feature flag）
+
+Lambda を作り直さずに gate を止めるための feature flag。構成プロファイルは `AWS.AppConfig.FeatureFlags` 型で、次の 2 つのフラグを置く。
+
+| フラグ | 有効にすると |
+|---|---|
+| `stop_gate` | Claude を呼ばずにすべての PR を人に委ね、gate の approve を取り下げる |
+| `observe_all` | すべてのリポジトリを observe モードにする（`stop_gate` が優先） |
+
+gate は判定のたびに AppConfig Agent Lambda extension（layer）のローカルの HTTP から読む。extension が AppConfig を定期的に読み直してキャッシュするので、切り替えてから効くまでに `AWS_APPCONFIG_EXTENSION_POLL_INTERVAL_SECONDS`（kill switch には 15 秒を勧める。既定は 45 秒）かかる。extension が AppConfig に届かないときは、最後に読めた値を使い続ける。extension から読めない、または形が違うときは人に委ねる。フラグがない（消した）ときは無効とみなす。
+
+切り替えは AppConfig のコンソールでフラグを切り替え、デプロイ戦略 `AppConfig.AllAtOnce` でデプロイする。AppConfig は、デプロイの履歴と、CloudWatch のアラームでの自動ロールバックを持つ。
+
+用意するもの:
+
+- インフラ（`NaokiTsuchiya/infra`）: AppConfig のアプリケーション・環境・`AWS.AppConfig.FeatureFlags` の構成プロファイル（ホストされた構成）。フラグの値はコンソールで切り替えるので、Terraform は構成のバージョンを持たない（最初の版だけ作るか、手で作る）。Lambda の実行ロールに `appconfig:StartConfigurationSession` と `appconfig:GetLatestConfiguration`（そのプロファイルの ARN だけ）
+- Lambda の定義（lambroll）: AppConfig Agent Lambda extension の layer（リージョンとアーキテクチャごとの ARN）と、環境変数 `APPCONFIG_*`・`AWS_APPCONFIG_EXTENSION_POLL_INTERVAL_SECONDS=15`・`AWS_APPCONFIG_EXTENSION_PREFETCH_LIST=/applications/<app>/environments/<env>/configurations/<profile>`
+
+gate そのものが壊れたときや、費用が暴走したときは、SQS → Lambda のイベントソースマッピングを無効にして止める。この方法はコードに頼らない。check run が付かないので、required にしていれば PR は Pending で止まる。配信は SQS に残り、有効に戻すと処理される（古いコミットのものはスキップする）。
 
 ## 開発
 

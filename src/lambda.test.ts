@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { GetParameterCommand } from "@aws-sdk/client-ssm";
-import { GHES_API_URL, withFakes } from "../fakes/msw.ts";
+import { APPCONFIG_AGENT_URL, GHES_API_URL, withFakes } from "../fakes/msw.ts";
 import { createHandler, type ParameterStore } from "./lambda.ts";
 
 const { privateKey } = generateKeyPairSync("rsa", {
@@ -13,6 +13,13 @@ const { privateKey } = generateKeyPairSync("rsa", {
   privateKeyEncoding: { type: "pkcs8", format: "pem" },
   publicKeyEncoding: { type: "spki", format: "pem" },
 });
+
+const appConfigEnv = {
+  APPCONFIG_AGENT_URL: APPCONFIG_AGENT_URL,
+  APPCONFIG_APPLICATION: "approve-gate",
+  APPCONFIG_ENVIRONMENT: "prod",
+  APPCONFIG_PROFILE: "flags",
+};
 
 const env = {
   GITHUB_APP_ID: "42",
@@ -166,51 +173,67 @@ test("every effort level is accepted, and environment errors are listed together
   assert.throws(() => createHandler({ ...env, RULES_DIR: "" }, ssm), /RULES_DIR/);
 });
 
-test("the kill switch is read from SSM on every job when configured", () =>
-  withFakes(async ({ github, anthropic }) => {
+test("the kill switch is read from AppConfig on every job when configured", () =>
+  withFakes(async ({ github, anthropic, appConfig }) => {
     addPullRequest(github);
-    const values: Record<string, string> = {
-      "/gate/key": privateKey,
-      "/gate/anthropic": "sk-test",
-      "/gate/switch": "off\n",
-    };
-    const { ssm, asked } = store(values);
+    const { ssm, asked } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const logs: Record<string, unknown>[] = [];
-    const handler = createHandler({ ...env, GATE_SWITCH_PARAMETER: "/gate/switch" }, ssm, (entry) => logs.push(entry));
+    const handler = createHandler({ ...env, ...appConfigEnv }, ssm, (entry) => logs.push(entry));
+    appConfig.set("approve-gate", "prod", "flags", { stop_gate: { enabled: true } });
     await handler({ Records: [delivery("m1")] });
     assert.equal(github.checkRuns[0]?.conclusion, "action_required");
     assert.equal(anthropic.requests.length, 0);
-    values["/gate/switch"] = "observe";
-    await handler({ Records: [{ ...delivery("m2"), body: delivery("m2").body.replace('"opened"', '"labeled"') }] });
-    values["/gate/switch"] = "on";
+    appConfig.set("approve-gate", "prod", "flags", { stop_gate: { enabled: false } });
     github.checkRuns.length = 0;
-    await handler({ Records: [delivery("m3")] });
+    await handler({ Records: [delivery("m2")] });
+    assert.equal(github.checkRuns[0]?.conclusion, "success");
     assert.deepEqual(
       logs.filter((l) => l.event === "verdict").map((l) => l.switch),
       ["off", "on"],
     );
-    assert.equal(asked.filter((name) => name === "/gate/switch").length, 2);
+    assert.equal(appConfig.requests.length, 2);
+    assert.ok(!asked.some((name) => name.includes("switch")));
   }));
 
-test("an unknown switch value hands the PR to a human", () =>
+test("an unreadable flag configuration hands the PR to a human", () =>
   withFakes(async ({ github, anthropic }) => {
     addPullRequest(github);
-    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test", "/gate/switch": "maybe" });
+    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const logs: Record<string, unknown>[] = [];
-    const handler = createHandler({ ...env, GATE_SWITCH_PARAMETER: "/gate/switch" }, ssm, (entry) => logs.push(entry));
-    await handler({ Records: [delivery("m1")] });
+    await createHandler({ ...env, ...appConfigEnv }, ssm, (entry) => logs.push(entry))({ Records: [delivery("m1")] });
     assert.equal(github.checkRuns[0]?.conclusion, "action_required");
     assert.equal(anthropic.requests.length, 0);
-    assert.equal(logs[0]?.error, "/gate/switch は on / observe / off のどれかにする（maybe）");
+    assert.match(String(logs[0]?.error), /AppConfig の feature flag を読めない: 404/);
   }));
 
-test("without a switch parameter the gate is on and the switch is never read", () =>
-  withFakes(async ({ github }) => {
+test("without AppConfig the gate is on, and the AppConfig names go together", () =>
+  withFakes(async ({ github, appConfig }) => {
     addPullRequest(github);
-    const { ssm, asked } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const logs: Record<string, unknown>[] = [];
     await createHandler(env, ssm, (entry) => logs.push(entry))({ Records: [delivery("m1")] });
     assert.equal(logs[0]?.switch, "on");
-    assert.deepEqual(asked, ["/gate/key", "/gate/anthropic"]);
-    assert.throws(() => createHandler({ ...env, GATE_SWITCH_PARAMETER: "" }, ssm), /GATE_SWITCH_PARAMETER/);
+    assert.deepEqual(appConfig.requests, []);
+    for (const missing of ["APPCONFIG_APPLICATION", "APPCONFIG_ENVIRONMENT", "APPCONFIG_PROFILE"]) {
+      const partial: Record<string, string> = { ...env, ...appConfigEnv };
+      delete partial[missing];
+      assert.throws(() => createHandler(partial, ssm), /3 つともそろえるか、どれも書かない/, missing);
+    }
+    assert.throws(() => createHandler({ ...env, APPCONFIG_APPLICATION: "" }, ssm), /APPCONFIG_APPLICATION/);
+    assert.throws(
+      () => createHandler({ ...env, ...appConfigEnv, APPCONFIG_AGENT_URL: "nope" }, ssm),
+      /APPCONFIG_AGENT_URL/,
+    );
+  }));
+
+test("the agent URL defaults to the extension's local port", () =>
+  withFakes(async ({ github, appConfig }) => {
+    addPullRequest(github);
+    appConfig.set("a", "e", "p", { observe_all: { enabled: true } });
+    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const logs: Record<string, unknown>[] = [];
+    const local = { ...env, APPCONFIG_APPLICATION: "a", APPCONFIG_ENVIRONMENT: "e", APPCONFIG_PROFILE: "p" };
+    await createHandler(local, ssm, (entry) => logs.push(entry))({ Records: [delivery("m1")] });
+    assert.equal(appConfig.local, true);
+    assert.equal(logs.find((l) => l.event === "verdict")?.switch, "observe");
   }));

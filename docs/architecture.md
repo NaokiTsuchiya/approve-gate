@@ -12,7 +12,8 @@ flowchart TD
   subgraph AWS
     EB["EventBridge Webhook Events<br/>署名を検証して受け取る"] -->|subscriber| SQS["SQS<br/>受信と処理を切り離す"]
     SQS --> L["Lambda（このリポジトリ）"]
-    SSM["SSM Parameter Store<br/>API キー・App の秘密鍵・kill switch"] -.-> L
+    SSM["SSM Parameter Store<br/>API キー・App の秘密鍵"] -.-> L
+    AC["AppConfig<br/>kill switch の feature flag"] -.->|Lambda extension| L
     L -.->|構造化ログ| CW["CloudWatch Logs"]
   end
   L -->|差分・base の設定を読む| GH["GitHub API"]
@@ -27,12 +28,12 @@ flowchart TD
    - そのコミットがもう PR の最新でない（後から新しい push のイベントが来る）
    - そのコミットに approve-gate の check run がすでにある（同じ配信の再送）。Re-run・ラベル・draft への切り替えのときはやり直す
 4. check run を「実行中」で作る
-5. kill switch（SSM）を読む。`off` なら Claude を呼ばずに人に委ねる（10 へ）
+5. kill switch（AppConfig の feature flag）を読む。`stop_gate` なら Claude を呼ばずに人に委ねる（10 へ）
 6. 設定 `.github/approve-gate.yml` を **PR の base** から読み、標準ルールと合成する
 7. draft なら、判定せずに `neutral` で終える
 8. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分が読めるか、差分の大きさ、gate の設定の変更、形の決まった秘密値、ラベル、作者や fork など）
 9. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する。残りのルール（`check` なし）と差分を Claude に渡し、どのルールに反しているかを返させる
-10. 両方の結果をまとめて判定する。observe モード（リポジトリの `mode`、または kill switch の `observe`）なら結論を `neutral` に変える
+10. 両方の結果をまとめて判定する。observe モード（リポジトリの `mode`、または kill switch の `observe_all`）なら結論を `neutral` に変える
 11. check run に書く。承認なら approve のレビューを付け、承認でなければ gate が以前に付けた approve を dismiss する。必要なら PR にコメントする
 12. 判定を 1 行の JSON でログに出す
 
@@ -61,7 +62,10 @@ approve は、同じコミットの判定し直し（Re-run・ラベル・draft 
 |---|---|---|
 | `approve-gate/human` のラベル | PR | その PR を人に委ねる（locked のルール `human-requested`） |
 | `.github/approve-gate.yml` の `mode: observe` | リポジトリ | 判定を `neutral` で記録するだけにする |
-| kill switch（`GATE_SWITCH_PARAMETER` の SSM パラメーター） | gate 全体 | `observe` で全リポジトリを observe に、`off` で Claude を呼ばずにすべて人に委ねる |
+| kill switch（AppConfig の feature flag） | gate 全体 | `observe_all` で全リポジトリを observe に、`stop_gate` で Claude を呼ばずにすべて人に委ねる。効くまで extension の取り直しの間隔（15 秒を勧める）かかる |
+| SQS → Lambda のイベントソースマッピングを無効にする | gate 全体 | gate を動かさない。コードが壊れていても効く。check run が付かないので required なら Pending で止まる |
+
+kill switch を SSM のパラメーターではなく AppConfig に置くのは、値の検証（フラグの型）、デプロイの履歴、アラームでのロールバックを AppConfig が持ち、gate 全体のフラグ（モデルや effort の切り替え、新しいルールの段階的な展開）を足すときの置き場にもなるから。リポジトリごとの設定は、レビューと履歴が残る `.github/approve-gate.yml`（base から読む）に置く。
 
 gate が PR に対して行うのは、check run とコメントを書くことと、承認のときに App として approve のレビューを付けることだけ。マージはしない。approve を required の approval として数えるかは、リポジトリの ruleset で決める。
 
@@ -122,6 +126,7 @@ Claude や GitHub の呼び出しが失敗したら、check run を「人に委�
 |---|---|
 | `src/handler.ts` | Lambda の入口。SSM・GitHub App・Anthropic の client をつないで `worker.ts` に渡す |
 | `src/worker.ts` | 1 件の配信の処理。スキップの判定、check run とコメントの書き込み、エラーのときの扱い |
+| `src/flags.ts` | AppConfig Agent から kill switch の feature flag を読む |
 | `src/delivery.ts` | webhook の中身から、判定する PR とコミット、またはマージされた PR を取り出す |
 | `src/gate.ts` | 設定の読み込み、機械のチェック、Claude の呼び出しの順序 |
 | `src/checks/` | 機械のチェッカー（1 ファイル 1 チェッカー、`index.ts` に登録） |

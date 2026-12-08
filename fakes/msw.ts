@@ -1,15 +1,18 @@
 import { http } from "msw";
 import { setupServer } from "msw/node";
 import { FakeAnthropic } from "./anthropic.ts";
+import { FakeAppConfig } from "./appconfig.ts";
 import { FakeGitHub } from "./github.ts";
 
 export interface Fakes {
   github: FakeGitHub;
   anthropic: FakeAnthropic;
+  appConfig: FakeAppConfig;
   ghesPaths: string[];
 }
 
 export const GHES_API_URL = "https://ghes.test/api/v3";
+export const APPCONFIG_AGENT_URL = "http://appconfig.test";
 
 let current: Fakes | null = null;
 
@@ -26,11 +29,16 @@ const server = setupServer(
     return active().github.handle(new Request(url, request));
   }),
   http.all("https://api.anthropic.com/*", ({ request }) => active().anthropic.handle(request)),
+  http.all(`${APPCONFIG_AGENT_URL}/*`, ({ request }) => active().appConfig.handle(request)),
+  http.all("http://localhost:2772/*", ({ request }) => {
+    active().appConfig.local = true;
+    return active().appConfig.handle(request);
+  }),
 );
 server.listen({ onUnhandledFrame: "error" });
 
 export async function withFakes<T>(run: (fakes: Fakes) => Promise<T>): Promise<T> {
-  current = { github: new FakeGitHub(), anthropic: new FakeAnthropic(), ghesPaths: [] };
+  current = { github: new FakeGitHub(), anthropic: new FakeAnthropic(), appConfig: new FakeAppConfig(), ghesPaths: [] };
   try {
     return await run(current);
   } finally {
