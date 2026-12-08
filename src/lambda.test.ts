@@ -191,7 +191,7 @@ test("the kill switch is read from AppConfig on every job when configured", () =
       logs.filter((l) => l.event === "verdict").map((l) => l.switch),
       ["off", "on"],
     );
-    assert.equal(appConfig.requests.length, 2);
+    assert.equal(appConfig.requests.length, 3);
     assert.ok(!asked.some((name) => name.includes("switch")));
   }));
 
@@ -203,7 +203,7 @@ test("an unreadable flag configuration hands the PR to a human", () =>
     await createHandler({ ...env, ...appConfigEnv }, ssm, (entry) => logs.push(entry))({ Records: [delivery("m1")] });
     assert.equal(github.checkRuns[0]?.conclusion, "action_required");
     assert.equal(anthropic.requests.length, 0);
-    assert.match(String(logs[0]?.error), /AppConfig の feature flag を読めない: 404/);
+    assert.match(String(logs[0]?.error), /feature flag stop_gate を読めない: AppConfig を読めない: 404/);
   }));
 
 test("without AppConfig the gate is on, and the AppConfig names go together", () =>

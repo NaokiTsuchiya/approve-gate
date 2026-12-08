@@ -32,7 +32,7 @@ export interface WorkerDeps {
   github(job: Job): Promise<GitHubClient>;
   review: GateDeps["review"];
   standardRules: GateDeps["standardRules"];
-  gateSwitch(): Promise<Switch>;
+  gateSwitch(repository: string): Promise<Switch>;
   now(): number;
   log(entry: Record<string, unknown>): void;
 }
@@ -98,7 +98,7 @@ export async function processJob(job: Job, deps: WorkerDeps): Promise<JobResult>
 
   const checkId = await github.startCheck(CHECK_NAME, job.headSha);
   try {
-    const gateSwitch = await deps.gateSwitch();
+    const gateSwitch = await deps.gateSwitch(`${job.owner}/${job.repo}`);
     const result =
       gateSwitch === "off"
         ? STOPPED

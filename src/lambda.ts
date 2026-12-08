@@ -4,7 +4,7 @@ import { GetParameterCommand, type GetParameterCommandOutput } from "@aws-sdk/cl
 import { createAppAuth } from "@octokit/auth-app";
 import { request } from "@octokit/request";
 import { z } from "zod";
-import { type FlagSource, readSwitch } from "./flags.ts";
+import { flagClient, readSwitch } from "./flags.ts";
 import { GitHub } from "./github.ts";
 import { review } from "./review.ts";
 import { loadStandardRules } from "./standard-rules.ts";
@@ -52,13 +52,13 @@ export function createHandler(
   const config = parsed.data;
   const rulesDir = resolve(config.RULES_DIR);
 
-  const flags: FlagSource | null = config.APPCONFIG_APPLICATION
-    ? {
+  const flags = config.APPCONFIG_APPLICATION
+    ? flagClient({
         agentUrl: config.APPCONFIG_AGENT_URL,
         application: config.APPCONFIG_APPLICATION,
         environment: config.APPCONFIG_ENVIRONMENT as string,
         profile: config.APPCONFIG_PROFILE as string,
-      }
+      })
     : null;
 
   const parameters = new Map<string, Promise<string>>();
@@ -91,7 +91,7 @@ export function createHandler(
       return review(anthropic, rules, context, config.REVIEW_EFFORT);
     },
     standardRules: (set) => loadStandardRules(rulesDir, set),
-    gateSwitch: async () => (flags ? readSwitch(flags) : "on"),
+    gateSwitch: async (repository) => (flags ? readSwitch(flags, repository) : "on"),
     now: Date.now,
     log,
   };

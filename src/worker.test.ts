@@ -250,9 +250,16 @@ test("each verdict is logged as one structured entry", async () => {
 });
 
 test("the kill switch stops the gate without calling the model", async () => {
-  const off = setup({ gateSwitch: async () => "off" });
+  const asked: string[] = [];
+  const off = setup({
+    gateSwitch: async (repository) => {
+      asked.push(repository);
+      return "off";
+    },
+  });
   assert.deepEqual(await processJob(job, off.deps), { verdict: "needs_human", costUsd: 0 });
   assert.deepEqual(off.reviewed, []);
+  assert.deepEqual(asked, ["o/r"]);
   assert.deepEqual(off.events, ["start", "finish", "dismiss"]);
   assert.equal(off.finished[0]?.conclusion, "action_required");
   assert.match(off.finished[0]?.summary ?? "", /kill switch/);

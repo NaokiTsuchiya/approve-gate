@@ -65,7 +65,7 @@ approve は、同じコミットの判定し直し（Re-run・ラベル・draft 
 | kill switch（AppConfig の feature flag） | gate 全体 | `observe_all` で全リポジトリを observe に、`stop_gate` で Claude を呼ばずにすべて人に委ねる。効くまで extension の取り直しの間隔（15 秒を勧める）かかる |
 | SQS → Lambda のイベントソースマッピングを無効にする | gate 全体 | gate を動かさない。コードが壊れていても効く。check run が付かないので required なら Pending で止まる |
 
-kill switch を SSM のパラメーターではなく AppConfig に置くのは、値の検証（フラグの型）、デプロイの履歴、アラームでのロールバックを AppConfig が持ち、gate 全体のフラグ（モデルや effort の切り替え、新しいルールの段階的な展開）を足すときの置き場にもなるから。リポジトリごとの設定は、レビューと履歴が残る `.github/approve-gate.yml`（base から読む）に置く。
+kill switch を SSM のパラメーターではなく AppConfig に置くのは、値の検証（フラグの型）、デプロイの履歴、アラームでのロールバックを AppConfig が持ち、gate 全体のフラグ（モデルや effort の切り替え、新しいルールの段階的な展開）を足すときの置き場にもなるから。コードからは OpenFeature の client で読み、AppConfig に依るのは自作の provider（`AppConfigAgentProvider`）だけにする。評価のコンテキストに `repository` を渡すので、multi-variant flag でリポジトリごとに切り替えられる。リポジトリごとの設定は、レビューと履歴が残る `.github/approve-gate.yml`（base から読む）に置く。
 
 gate が PR に対して行うのは、check run とコメントを書くことと、承認のときに App として approve のレビューを付けることだけ。マージはしない。approve を required の approval として数えるかは、リポジトリの ruleset で決める。
 
@@ -126,7 +126,7 @@ Claude や GitHub の呼び出しが失敗したら、check run を「人に委�
 |---|---|
 | `src/handler.ts` | Lambda の入口。SSM・GitHub App・Anthropic の client をつないで `worker.ts` に渡す |
 | `src/worker.ts` | 1 件の配信の処理。スキップの判定、check run とコメントの書き込み、エラーのときの扱い |
-| `src/flags.ts` | AppConfig Agent から kill switch の feature flag を読む |
+| `src/flags.ts` | kill switch の feature flag。AppConfig Agent を読む OpenFeature の provider と、それを使う判定 |
 | `src/delivery.ts` | webhook の中身から、判定する PR とコミット、またはマージされた PR を取り出す |
 | `src/gate.ts` | 設定の読み込み、機械のチェック、Claude の呼び出しの順序 |
 | `src/checks/` | 機械のチェッカー（1 ファイル 1 チェッカー、`index.ts` に登録） |

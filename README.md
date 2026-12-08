@@ -137,7 +137,7 @@ Lambda を作り直さずに gate を止めるための feature flag。構成プ
 | `stop_gate` | Claude を呼ばずにすべての PR を人に委ね、gate の approve を取り下げる |
 | `observe_all` | すべてのリポジトリを observe モードにする（`stop_gate` が優先） |
 
-gate は判定のたびに AppConfig Agent Lambda extension（layer）のローカルの HTTP から読む。extension が AppConfig を定期的に読み直してキャッシュするので、切り替えてから効くまでに `AWS_APPCONFIG_EXTENSION_POLL_INTERVAL_SECONDS`（kill switch には 15 秒を勧める。既定は 45 秒）かかる。extension が AppConfig に届かないときは、最後に読めた値を使い続ける。extension から読めない、または形が違うときは人に委ねる。フラグがない（消した）ときは無効とみなす。
+gate はフラグを [OpenFeature](https://openfeature.dev/) の client（`@openfeature/server-sdk`）で読む。AppConfig の OpenFeature provider は公式のものがないので、`src/flags.ts` の `AppConfigAgentProvider` が、判定のたびに AppConfig Agent Lambda extension（layer）のローカルの HTTP から読む。評価のコンテキストの `repository`（`owner/name`）を `Context` ヘッダーで渡すので、AppConfig の multi-variant flag で、リポジトリごとにフラグを変えられる（例: 一部のリポジトリだけ `observe_all`）。フラグの読み方を OpenFeature にそろえておくと、置き場を AppConfig から別の製品（flagd など）に移しても、gate のコードは provider を替えるだけで済む。extension が AppConfig を定期的に読み直してキャッシュするので、切り替えてから効くまでに `AWS_APPCONFIG_EXTENSION_POLL_INTERVAL_SECONDS`（kill switch には 15 秒を勧める。既定は 45 秒）かかる。extension が AppConfig に届かないときは、最後に読めた値を使い続ける。extension から読めない、または形が違うときは人に委ねる（OpenFeature は評価のエラーで既定値を返すので、`FLAG_NOT_FOUND` 以外のエラーは gate が止める）。フラグがない（消した）ときは無効とみなす。
 
 切り替えは AppConfig のコンソールでフラグを切り替え、デプロイ戦略 `AppConfig.AllAtOnce` でデプロイする。AppConfig は、デプロイの履歴と、CloudWatch のアラームでの自動ロールバックを持つ。
 
