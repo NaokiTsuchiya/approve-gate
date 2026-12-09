@@ -29,7 +29,7 @@ for (const c of cases) {
     standardRules: (set) => loadStandardRules(rulesDir, set),
     review: (rules, context) => {
       reached = true;
-      return review(client, rules, context, effort);
+      return review(client, rules, context, effort, AbortSignal.timeout(300_000)); // 5 min
     },
   });
   total += result.costUsd;

@@ -1,15 +1,32 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CheckRun, Job } from "./delivery.ts";
+import { TransientError } from "./errors.ts";
 import type { PullRequest } from "./github.ts";
 import type { ReviewResult } from "./review.ts";
 import type { Outcome } from "./verdict.ts";
-import { type GitHubClient, processJob, processRecords, type WorkerDeps } from "./worker.ts";
+import {
+  type Attempt,
+  type GitHubClient,
+  MAX_RECEIVES,
+  MIN_JOB_MS,
+  processJob as runJob,
+  processRecords as runRecords,
+  type SqsRecord,
+  type WorkerDeps,
+} from "./worker.ts";
+
+const FIRST: Attempt = { receiveCount: 1, deadline: 900_000 };
+const processJob = (job: Job, deps: WorkerDeps, attempt = FIRST) => runJob(job, deps, attempt);
+const processRecords = (records: SqsRecord[], deps: WorkerDeps, deadline = FIRST.deadline) =>
+  runRecords(records, deps, deadline);
 
 const job: Job = { owner: "o", repo: "r", number: 1, installationId: 7, headSha: "head", rerun: false };
 
 interface FakeOptions {
   pr?: Partial<PullRequest>;
+  later?: Partial<PullRequest>;
+  failRecheck?: boolean;
   checks?: readonly CheckRun[];
   pullsWithHead?: number[];
   existingComment?: number | null;
@@ -22,6 +39,10 @@ interface FakeOptions {
   gateSwitch?: WorkerDeps["gateSwitch"];
 }
 
+function fail(message: string): never {
+  throw new Error(message);
+}
+
 function setup(options: FakeOptions = {}) {
   const events: string[] = [];
   const finished: Outcome[] = [];
@@ -32,8 +53,11 @@ function setup(options: FakeOptions = {}) {
   const started: string[] = [];
   const finishedAs: { id: number; externalId: string | null }[] = [];
   const shared: number[][] = [];
+  const deadlines: number[] = [];
+  let pulls = 0;
   const github: GitHubClient = {
     pull: async () => ({
+      ...(pulls++ > 0 && options.failRecheck ? fail("pulls down") : {}),
       number: 1,
       title: "t",
       body: "",
@@ -45,6 +69,7 @@ function setup(options: FakeOptions = {}) {
       labels: [],
       changed_files: 1,
       ...options.pr,
+      ...(pulls > 1 ? options.later : {}),
     }),
     files: async () => [{ filename: "a.ts", additions: 1, deletions: 0, patch: "+x" }],
     fileAt: async () => options.config ?? null,
@@ -84,7 +109,8 @@ function setup(options: FakeOptions = {}) {
   const deps: WorkerDeps = {
     appId: 42,
     github: async () => github,
-    review: async (_rules, context) => {
+    review: async (_rules, context, deadline) => {
+      deadlines.push(deadline);
       reviewed.push(context.repository);
       shared.push(context.sharedWith);
       return options.review ? options.review() : { summary: "ok", findings: [], needsHumanReason: null, costUsd: 0.2 };
@@ -94,7 +120,20 @@ function setup(options: FakeOptions = {}) {
     now: () => (clock += 250),
     log: (entry) => logs.push(entry),
   };
-  return { deps, events, finished, comments, logs, approvals, reviewed, dismissals, started, finishedAs, shared };
+  return {
+    deps,
+    events,
+    finished,
+    comments,
+    logs,
+    approvals,
+    reviewed,
+    dismissals,
+    started,
+    finishedAs,
+    shared,
+    deadlines,
+  };
 }
 
 const judged: CheckRun = { id: 9, status: "completed", external_id: "judged:1:main" };
@@ -440,4 +479,143 @@ test("a thrown value that is not an Error is still reported", async () => {
   });
   assert.deepEqual(await processJob(job, deps), { error: "plain" });
   assert.match(finished[0]?.summary ?? "", /gate がエラーで止まった: plain/);
+});
+
+const unclear = async () => ({ summary: "", findings: [], needsHumanReason: "unclear", costUsd: 0 });
+
+test("a PR that moved while it was judged gets its check run closed and nothing else", async () => {
+  for (const [later, reason] of [
+    [{ head: { sha: "newer", ref: "feature", repo: null } }, "head"],
+    [{ base: { ref: "release", sha: "base", repo: { full_name: "o/r" } } }, "base"],
+    [{ state: "closed" }, "closed"],
+  ] as const) {
+    const approved = setup({ later, existingComment: 11 });
+    assert.deepEqual(await processJob(job, approved.deps), { verdict: "approve", costUsd: 0.2 });
+    assert.deepEqual(approved.events, ["start", "finish"]);
+    assert.deepEqual(approved.comments, []);
+    assert.deepEqual(approved.logs[0], { event: "stale", repository: "o/r", number: 1, headSha: "head", reason });
+    assert.equal(approved.logs[1]?.event, "verdict");
+
+    const human = setup({ later, review: unclear });
+    assert.deepEqual(await processJob(job, human.deps), { verdict: "needs_human", costUsd: 0 });
+    assert.deepEqual(human.events, ["start", "finish"]);
+    assert.deepEqual(human.comments, []);
+
+    const failed = setup({ later, review: () => fail("down") });
+    assert.deepEqual(await processJob(job, failed.deps), { error: "down" });
+    assert.deepEqual(failed.events, ["start", "finish"]);
+    assert.deepEqual(failed.comments, []);
+    assert.deepEqual(failed.logs.at(-1), { event: "stale", repository: "o/r", number: 1, headSha: "head", reason });
+  }
+});
+
+test("when the PR cannot be read again, the check run stands and the PR is left alone", async () => {
+  const { deps, events, comments, logs, finished } = setup({ failRecheck: true, review: unclear });
+  assert.deepEqual(await processJob(job, deps), { verdict: "needs_human", costUsd: 0 });
+  assert.deepEqual(events, ["start", "finish"]);
+  assert.equal(finished[0]?.conclusion, "action_required");
+  assert.deepEqual(comments, []);
+  assert.deepEqual(logs[0], {
+    event: "recheck-error",
+    repository: "o/r",
+    number: 1,
+    headSha: "head",
+    error: "Error: pulls down",
+  });
+});
+
+test("the review is given the deadline of the invocation", async () => {
+  const { deps, deadlines } = setup();
+  await processJob(job, deps, { receiveCount: 1, deadline: 123_456 });
+  assert.deepEqual(deadlines, [123_456]);
+});
+
+test("a transient failure leaves the check run open for the next delivery", async () => {
+  const busy = new TransientError("529 overloaded");
+  for (const receiveCount of [1, MAX_RECEIVES - 1]) {
+    const { deps, events, logs, comments } = setup({ review: () => Promise.reject(busy) });
+    await assert.rejects(processJob(job, deps, { ...FIRST, receiveCount }), busy);
+    assert.deepEqual(events, ["start"]);
+    assert.deepEqual(comments, []);
+    assert.deepEqual(logs, [
+      { event: "retry", repository: "o/r", number: 1, headSha: "head", receiveCount, error: "529 overloaded" },
+    ]);
+  }
+});
+
+test("a transient failure on the last delivery hands the PR to a human", async () => {
+  assert.equal(MAX_RECEIVES, 3);
+  const { deps, events, finished, logs } = setup({
+    review: () => Promise.reject(new TransientError("529 overloaded")),
+  });
+  assert.deepEqual(await processJob(job, deps, { ...FIRST, receiveCount: MAX_RECEIVES }), {
+    error: "529 overloaded",
+  });
+  assert.deepEqual(events, ["start", "finish", "dismiss"]);
+  assert.equal(finished[0]?.conclusion, "action_required");
+  assert.match(finished[0]?.summary ?? "", /gate がエラーで止まった: 529 overloaded/);
+  assert.equal(logs[0]?.event, "error");
+});
+
+const opened = (messageId: string, receives?: string): SqsRecord => ({
+  messageId,
+  body: JSON.stringify({
+    installation: { id: 7 },
+    repository: { name: "r", owner: { login: "o" } },
+    action: "opened",
+    pull_request: { number: 1, head: { sha: "head" } },
+  }),
+  ...(receives === undefined ? {} : { attributes: { ApproximateReceiveCount: receives } }),
+});
+
+test("the receive count of the SQS record decides whether a transient failure is retried", async () => {
+  const busy = () => Promise.reject(new TransientError("busy"));
+  const first = setup({ review: busy });
+  assert.deepEqual(await processRecords([opened("a")], first.deps), ["a"]);
+  assert.deepEqual(
+    first.logs.map((l) => [l.event, l.receiveCount ?? l.error]),
+    [
+      ["retry", 1],
+      ["delivery-error", "Error: busy"],
+    ],
+  );
+  const second = setup({ review: busy });
+  assert.deepEqual(await processRecords([opened("a", "2")], second.deps), ["a"]);
+  assert.equal(second.logs[0]?.receiveCount, 2);
+  const last = setup({ review: busy });
+  assert.deepEqual(await processRecords([opened("a", "3")], last.deps), []);
+  assert.equal(last.finished[0]?.conclusion, "action_required");
+  const bare: SqsRecord = { ...opened("a"), attributes: {} };
+  const unknown = setup({ review: busy });
+  assert.deepEqual(await processRecords([bare], unknown.deps), ["a"]);
+  assert.equal(unknown.logs[0]?.receiveCount, 1);
+});
+
+test("records that cannot finish before the deadline are returned to the queue untouched", async () => {
+  assert.equal(MIN_JOB_MS, 60_000);
+  const at = (now: number) => {
+    const fakes = setup();
+    return { ...fakes, deps: { ...fakes.deps, now: () => now } };
+  };
+  const enough = at(5000);
+  assert.deepEqual(await processRecords([opened("a"), opened("b")], enough.deps, 5000 + MIN_JOB_MS), []);
+  assert.deepEqual(enough.events, ["start", "finish", "approve head", "start", "finish", "approve head"]);
+
+  const short = at(5000);
+  assert.deepEqual(await processRecords([opened("a"), opened("b"), opened("c")], short.deps, 5000 + MIN_JOB_MS - 1), [
+    "b",
+    "c",
+  ]);
+  assert.deepEqual(short.events, ["start", "finish", "approve head"]);
+  assert.deepEqual(
+    short.logs.filter((l) => l.event === "deferred"),
+    [
+      { event: "deferred", messageId: "b" },
+      { event: "deferred", messageId: "c" },
+    ],
+  );
+
+  const late = at(5000);
+  assert.deepEqual(await processRecords([opened("a")], late.deps, 0), []);
+  assert.deepEqual(late.events, ["start", "finish", "approve head"]);
 });

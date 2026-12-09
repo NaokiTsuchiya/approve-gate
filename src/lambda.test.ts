@@ -42,6 +42,8 @@ function store(values: Record<string, string | undefined>, failures = 0) {
   return { ssm, asked };
 }
 
+const context = { getRemainingTimeInMillis: () => 300_000 };
+
 const delivery = (messageId: string) => ({
   messageId,
   body: JSON.stringify({
@@ -79,7 +81,7 @@ test("the handler wires SSM secrets, the GitHub App token and Claude into the wo
     const logs: Record<string, unknown>[] = [];
     const handler = createHandler({ ...env, REVIEW_EFFORT: "high" }, ssm, (entry) => logs.push(entry));
 
-    assert.deepEqual(await handler({ Records: [delivery("m1"), delivery("m2")] }), { batchItemFailures: [] });
+    assert.deepEqual(await handler({ Records: [delivery("m1"), delivery("m2")] }, context), { batchItemFailures: [] });
 
     assert.deepEqual(asked, ["/gate/key", "/gate/anthropic"]);
     assert.deepEqual(
@@ -99,8 +101,10 @@ test("a failed SSM read fails the record and is retried on the next delivery", (
     addPullRequest(github);
     const { ssm, asked } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" }, 1);
     const handler = createHandler(env, ssm, () => {});
-    assert.deepEqual(await handler({ Records: [delivery("m1")] }), { batchItemFailures: [{ itemIdentifier: "m1" }] });
-    assert.deepEqual(await handler({ Records: [delivery("m2")] }), { batchItemFailures: [] });
+    assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), {
+      batchItemFailures: [{ itemIdentifier: "m1" }],
+    });
+    assert.deepEqual(await handler({ Records: [delivery("m2")] }, context), { batchItemFailures: [] });
     assert.deepEqual(asked, ["/gate/key", "/gate/key", "/gate/anthropic"]);
   }));
 
@@ -110,7 +114,9 @@ test("an empty SSM parameter is an error, not an empty secret", () =>
     const { ssm } = store({ "/gate/key": "" });
     const logs: Record<string, unknown>[] = [];
     const handler = createHandler(env, ssm, (entry) => logs.push(entry));
-    assert.deepEqual(await handler({ Records: [delivery("m1")] }), { batchItemFailures: [{ itemIdentifier: "m1" }] });
+    assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), {
+      batchItemFailures: [{ itemIdentifier: "m1" }],
+    });
     assert.match(String(logs[0]?.error), /SSM parameter \/gate\/key is empty/);
   }));
 
@@ -126,10 +132,7 @@ test("logs go to stdout as JSON by default", (t) => {
   const lines: string[] = [];
   t.mock.method(console, "log", (line: string) => lines.push(line));
   const { ssm } = store({});
-  return createHandler(
-    env,
-    ssm,
-  )({ Records: [{ messageId: "m", body: "{" }] }).then((result) => {
+  return createHandler(env, ssm)({ Records: [{ messageId: "m", body: "{" }] }, context).then((result) => {
     assert.deepEqual(result, { batchItemFailures: [{ itemIdentifier: "m" }] });
     assert.equal((JSON.parse(String(lines[0])) as { messageId: string }).messageId, "m");
   });
@@ -147,7 +150,7 @@ test("the GitHub API URL, the rules directory and the default effort come from t
     addPullRequest(github);
     const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const handler = createHandler({ ...env, GITHUB_API_URL: GHES_API_URL, RULES_DIR: dir }, ssm, () => {});
-    assert.deepEqual(await handler({ Records: [delivery("m1")] }), { batchItemFailures: [] });
+    assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), { batchItemFailures: [] });
     assert.equal(ghesPaths.length, github.requests.length);
     assert.equal(ghesPaths[0], "/app/installations/7/access_tokens");
     const [request] = anthropic.requests;
@@ -179,7 +182,9 @@ test("a missing SSM parameter is an error", () =>
     const logs: Record<string, unknown>[] = [];
     const ssm: ParameterStore = { send: async () => ({}) };
     const handler = createHandler(env, ssm, (entry) => logs.push(entry));
-    assert.deepEqual(await handler({ Records: [delivery("m1")] }), { batchItemFailures: [{ itemIdentifier: "m1" }] });
+    assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), {
+      batchItemFailures: [{ itemIdentifier: "m1" }],
+    });
     assert.match(String(logs[0]?.error), /SSM parameter \/gate\/key is empty/);
   }));
 
@@ -200,12 +205,12 @@ test("the kill switch is read from AppConfig on every job when configured", () =
     const logs: Record<string, unknown>[] = [];
     const handler = createHandler({ ...env, ...appConfigEnv }, ssm, (entry) => logs.push(entry));
     appConfig.set("approve-gate", "prod", "flags", { stop_gate: { enabled: true } });
-    await handler({ Records: [delivery("m1")] });
+    await handler({ Records: [delivery("m1")] }, context);
     assert.equal(github.checkRuns[0]?.conclusion, "action_required");
     assert.equal(anthropic.requests.length, 0);
     appConfig.set("approve-gate", "prod", "flags", { stop_gate: { enabled: false } });
     github.checkRuns.length = 0;
-    await handler({ Records: [delivery("m2")] });
+    await handler({ Records: [delivery("m2")] }, context);
     assert.equal(github.checkRuns[0]?.conclusion, "success");
     assert.deepEqual(
       logs.filter((l) => l.event === "verdict").map((l) => l.switch),
@@ -220,7 +225,10 @@ test("an unreadable flag configuration hands the PR to a human", () =>
     addPullRequest(github);
     const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const logs: Record<string, unknown>[] = [];
-    await createHandler({ ...env, ...appConfigEnv }, ssm, (entry) => logs.push(entry))({ Records: [delivery("m1")] });
+    await createHandler({ ...env, ...appConfigEnv }, ssm, (entry) => logs.push(entry))(
+      { Records: [delivery("m1")] },
+      context,
+    );
     assert.equal(github.checkRuns[0]?.conclusion, "action_required");
     assert.equal(anthropic.requests.length, 0);
     assert.match(String(logs[0]?.error), /feature flag stop_gate を読めない: AppConfig を読めない: 404/);
@@ -231,7 +239,7 @@ test("without AppConfig the gate is on, and the AppConfig names go together", ()
     addPullRequest(github);
     const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const logs: Record<string, unknown>[] = [];
-    await createHandler(env, ssm, (entry) => logs.push(entry))({ Records: [delivery("m1")] });
+    await createHandler(env, ssm, (entry) => logs.push(entry))({ Records: [delivery("m1")] }, context);
     assert.equal(logs[0]?.switch, "on");
     assert.deepEqual(appConfig.requests, []);
     for (const missing of ["APPCONFIG_APPLICATION", "APPCONFIG_ENVIRONMENT", "APPCONFIG_PROFILE"]) {
@@ -253,7 +261,44 @@ test("the agent URL defaults to the extension's local port", () =>
     const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const logs: Record<string, unknown>[] = [];
     const local = { ...env, APPCONFIG_APPLICATION: "a", APPCONFIG_ENVIRONMENT: "e", APPCONFIG_PROFILE: "p" };
-    await createHandler(local, ssm, (entry) => logs.push(entry))({ Records: [delivery("m1")] });
+    await createHandler(local, ssm, (entry) => logs.push(entry))({ Records: [delivery("m1")] }, context);
     assert.equal(appConfig.local, true);
     assert.equal(logs.find((l) => l.event === "verdict")?.switch, "observe");
+  }));
+
+test("the review is stopped when the invocation has no time left beyond what closing the check run needs", () =>
+  withFakes(async ({ github, anthropic }) => {
+    addPullRequest(github);
+    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const handler = createHandler(env, ssm, () => {});
+    anthropic.enqueue({ kind: "stall", ms: 300 });
+    const nearlyOver = { getRemainingTimeInMillis: () => 30_000 };
+    assert.deepEqual(await handler({ Records: [delivery("m1")] }, nearlyOver), { batchItemFailures: [] });
+    assert.equal(github.checkRuns[0]?.conclusion, "action_required");
+    assert.match(github.checkRuns[0]?.output?.summary ?? "", /gate がエラーで止まった: 時間切れ/);
+  }));
+
+test("a transient GitHub failure is retried by SQS and the next delivery closes the same check run", () =>
+  withFakes(async ({ github }) => {
+    addPullRequest(github);
+    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const logs: Record<string, unknown>[] = [];
+    const handler = createHandler(env, ssm, (entry) => logs.push(entry));
+    const received = (count: number) => ({
+      Records: [{ ...delivery("m1"), attributes: { ApproximateReceiveCount: String(count) } }],
+    });
+
+    github.failNext(/^GET \/repos\/o\/r\/pulls\/3\/files$/, 502);
+    assert.deepEqual(await handler(received(1), context), { batchItemFailures: [{ itemIdentifier: "m1" }] });
+    assert.deepEqual(
+      github.checkRuns.map((run) => run.status),
+      ["in_progress"],
+    );
+    assert.equal(logs[0]?.event, "retry");
+
+    assert.deepEqual(await handler(received(2), context), { batchItemFailures: [] });
+    assert.deepEqual(
+      github.checkRuns.map((run) => [run.status, run.conclusion]),
+      [["completed", "success"]],
+    );
   }));

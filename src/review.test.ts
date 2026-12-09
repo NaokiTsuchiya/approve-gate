@@ -3,6 +3,7 @@ import { test } from "node:test";
 import Anthropic from "@anthropic-ai/sdk";
 import type { Scenario } from "../fakes/anthropic.ts";
 import { withFakes } from "../fakes/msw.ts";
+import { TransientError } from "./errors.ts";
 import { buildSystemPrompt, buildUserPrompt, costUsd, type PullRequestContext, review } from "./review.ts";
 import type { Rule } from "./rules.ts";
 
@@ -104,10 +105,11 @@ const context: PullRequestContext = {
   files: [{ filename: "a.ts", additions: 1, deletions: 0, patch: "+x" }],
 };
 const client = () => new Anthropic({ apiKey: "test", maxRetries: 0 });
+const unlimited = new AbortController().signal;
 
 test("review sends the rules as a cached system prompt and asks for structured output", () =>
   withFakes(async ({ anthropic }) => {
-    const result = await review(client(), rules, context, "medium");
+    const result = await review(client(), rules, context, "medium", unlimited);
     assert.deepEqual(result.findings, []);
     assert.equal(result.costUsd, 0.18);
     const [request] = anthropic.requests;
@@ -116,7 +118,7 @@ test("review sends the rules as a cached system prompt and asks for structured o
     assert.deepEqual(request.output_config?.effort, "medium");
     assert.equal(request.output_config?.format?.type, "json_schema");
     const two = [...rules, { ...rules[0], id: "r2" } as Rule];
-    await review(client(), two, context, "medium");
+    await review(client(), two, context, "medium", unlimited);
     const schema = anthropic.requests[1]?.output_config?.format?.schema as {
       properties: { findings: { items: { properties: { rule_id: unknown } } } };
     };
@@ -137,7 +139,7 @@ test("review returns the findings the model reports", () =>
         needs_human_reason: null,
       },
     });
-    const result = await review(client(), rules, context, "medium");
+    const result = await review(client(), rules, context, "medium", unlimited);
     assert.deepEqual(result.findings, [{ rule_id: "r1", path: "a.ts", line: 1, message: "m" }]);
   }));
 
@@ -178,7 +180,7 @@ for (const [name, scenario, reason] of [
   test(`${name} needs a human`, () =>
     withFakes(async ({ anthropic }) => {
       anthropic.enqueue(scenario as Scenario);
-      const result = await review(client(), rules, context, "medium");
+      const result = await review(client(), rules, context, "medium", unlimited);
       assert.deepEqual(result, {
         summary: "モデルが判定を返さなかった。",
         findings: [],
@@ -198,7 +200,7 @@ test("only text blocks are read as the verdict", () =>
         { type: "text", text: '"needs_human_reason":"why"}', citations: null },
       ],
     });
-    const result = await review(client(), rules, context, "low");
+    const result = await review(client(), rules, context, "low", unlimited);
     assert.equal(result.summary, "ok");
     assert.equal(result.needsHumanReason, "why");
   }));
@@ -211,5 +213,50 @@ test("API errors are raised for the caller to handle", () =>
       type: "invalid_request_error",
       message: "credit balance is too low",
     });
-    await assert.rejects(review(client(), rules, context, "medium"), /credit balance is too low/);
+    await assert.rejects(review(client(), rules, context, "medium", unlimited), /credit balance is too low/);
+  }));
+
+test("API failures that may pass on a retry are raised as transient", () =>
+  withFakes(async ({ anthropic }) => {
+    for (const status of [408, 409, 429, 500, 529]) {
+      anthropic.enqueue({ kind: "error", status, type: "overloaded_error", message: "busy" });
+      await assert.rejects(
+        review(client(), rules, context, "medium", unlimited),
+        (error) => error instanceof TransientError && /busy/.test(error.message),
+        String(status),
+      );
+    }
+    anthropic.enqueue({ kind: "drop" });
+    await assert.rejects(
+      review(client(), rules, context, "medium", unlimited),
+      (error) => error instanceof TransientError && /Connection error/.test(error.message),
+    );
+  }));
+
+test("API failures that a retry cannot fix are raised as they are", () =>
+  withFakes(async ({ anthropic }) => {
+    for (const status of [400, 401, 403, 404, 413, 499]) {
+      anthropic.enqueue({ kind: "error", status, type: "invalid_request_error", message: "no" });
+      await assert.rejects(
+        review(client(), rules, context, "medium", unlimited),
+        (error) => error instanceof Anthropic.APIError && error.status === status,
+        String(status),
+      );
+    }
+    const broken = { messages: { create: () => Promise.reject(new TypeError("boom")) } } as never;
+    await assert.rejects(
+      review(broken, rules, context, "medium", unlimited),
+      (error) => error instanceof TypeError && error.message === "boom",
+    );
+  }));
+
+test("a review that outlives its deadline is stopped and is not retried", () =>
+  withFakes(async ({ anthropic }) => {
+    const late = (error: unknown) =>
+      error instanceof Error && !(error instanceof TransientError) && /^時間切れ/.test(error.message);
+    anthropic.enqueue({ kind: "stall", ms: 300 });
+    await assert.rejects(review(client(), rules, context, "medium", AbortSignal.timeout(20)), late);
+    await assert.rejects(review(client(), rules, context, "medium", AbortSignal.abort()), late);
+    anthropic.enqueue({ kind: "stall", ms: 20 });
+    assert.equal((await review(client(), rules, context, "medium", AbortSignal.timeout(5000))).summary, "問題なし");
   }));

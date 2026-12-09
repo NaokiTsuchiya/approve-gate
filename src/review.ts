@@ -1,6 +1,7 @@
-import type Anthropic from "@anthropic-ai/sdk";
+import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
+import { TransientError } from "./errors.ts";
 import type { Rule } from "./rules.ts";
 import type { ChangedFile, Finding } from "./verdict.ts";
 
@@ -108,20 +109,37 @@ function parseReview(response: Anthropic.Message, schema: ReviewSchema): z.infer
   return parsed.success ? parsed.data : "モデルの応答が判定の形になっていない";
 }
 
+const RETRYABLE_STATUS = [408, 409, 429];
+
+function retryable(error: unknown): boolean {
+  if (!(error instanceof Anthropic.APIError)) return false;
+  const status: number | undefined = error.status;
+  return status === undefined || status >= 500 || RETRYABLE_STATUS.includes(status);
+}
+
 export async function review(
   client: Anthropic,
   rules: Rule[],
   pr: PullRequestContext,
   effort: "low" | "medium" | "high",
+  signal: AbortSignal,
 ): Promise<ReviewResult> {
   const schema = reviewSchema(rules);
-  const response = await client.messages.create({
-    model: MODEL,
-    max_tokens: 16000,
-    output_config: { effort, format: zodOutputFormat(schema) },
-    system: [{ type: "text", text: buildSystemPrompt(rules), cache_control: { type: "ephemeral" } }],
-    messages: [{ role: "user", content: buildUserPrompt(pr) }],
-  });
+  const response = await client.messages
+    .create(
+      {
+        model: MODEL,
+        max_tokens: 16000,
+        output_config: { effort, format: zodOutputFormat(schema) },
+        system: [{ type: "text", text: buildSystemPrompt(rules), cache_control: { type: "ephemeral" } }],
+        messages: [{ role: "user", content: buildUserPrompt(pr) }],
+      },
+      { signal },
+    )
+    .catch((error: unknown) => {
+      if (signal.aborted) throw new Error("時間切れ: 残り時間のうちに Claude の判定が終わらなかった");
+      throw retryable(error) ? new TransientError(String(error)) : error;
+    });
 
   const cost = costUsd(response.usage);
   const parsed = parseReview(response, schema);

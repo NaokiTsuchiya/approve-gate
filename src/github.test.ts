@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FakeFile, FakePullRequest, FakeReview } from "../fakes/github.ts";
 import { withFakes } from "../fakes/msw.ts";
+import { TransientError } from "./errors.ts";
 import { GitHub, type PullRequest } from "./github.ts";
 import type { Annotation, ChangedFile, Outcome } from "./verdict.ts";
 
@@ -223,6 +224,57 @@ test("errors are raised with the status, except a missing file", () =>
     await assert.rejects(github.files(3), /502/);
     fake.failNext(/^GET \/repos\/o\/r\/contents\//, 500);
     await assert.rejects(github.fileAt("a", "main"), /GitHub GET \/contents\/a\?ref=main: 500/);
+  }));
+
+test("failures that may pass on a retry are raised as transient", () =>
+  withFakes(async ({ github: fake }) => {
+    fake.addPullRequest("o", "r", pr, []);
+    const github = new GitHub("tok", "o", "r");
+    const route = /^GET \/repos\/o\/r\/pulls\/3$/;
+    const transient = (error: unknown) => error instanceof TransientError;
+    const permanent = (error: unknown) => error instanceof Error && !(error instanceof TransientError);
+    for (const [status, headers] of [
+      [500, {}],
+      [502, {}],
+      [429, {}],
+      [403, { "retry-after": "60" }],
+      [403, { "x-ratelimit-remaining": "0" }],
+    ] as const) {
+      fake.failNext(route, status, headers);
+      await assert.rejects(github.pull(3), transient, `${status} ${JSON.stringify(headers)}`);
+    }
+    for (const [status, headers] of [
+      [403, {}],
+      [403, { "x-ratelimit-remaining": "42" }],
+      [404, { "retry-after": "60", "x-ratelimit-remaining": "0" }],
+      [422, {}],
+      [499, {}],
+    ] as const) {
+      fake.failNext(route, status, headers);
+      await assert.rejects(github.pull(3), permanent, `${status} ${JSON.stringify(headers)}`);
+    }
+    fake.failNext(route, 503);
+    await assert.rejects(github.pull(3), { message: 'GitHub GET /pulls/3: 503 {"message":"injected failure"}' });
+  }));
+
+test("a dropped connection and a request that takes too long are transient", () =>
+  withFakes(async ({ github: fake }) => {
+    fake.addPullRequest("o", "r", pr, []);
+    const route = /^GET \/repos\/o\/r\/pulls\/3$/;
+    fake.dropNext(route);
+    await assert.rejects(new GitHub("tok", "o", "r").pull(3), (error) => {
+      assert.ok(error instanceof TransientError);
+      assert.match(error.message, /^GitHub GET \/pulls\/3: TypeError/);
+      return true;
+    });
+    fake.stallNext(route, 300);
+    await assert.rejects(new GitHub("tok", "o", "r", "https://api.github.com", 20).pull(3), (error) => {
+      assert.ok(error instanceof TransientError);
+      assert.match(error.message, /^GitHub GET \/pulls\/3: TimeoutError/);
+      return true;
+    });
+    fake.stallNext(route, 20);
+    assert.equal((await new GitHub("tok", "o", "r").pull(3)).number, 3);
   }));
 
 test("approve submits an approving review on the given commit", () =>

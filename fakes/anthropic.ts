@@ -10,7 +10,9 @@ export type Scenario =
   | { kind: "review"; review: FakeReview }
   | { kind: "stop"; stopReason: Anthropic.StopReason; text: string }
   | { kind: "content"; content: Anthropic.ContentBlock[] }
-  | { kind: "error"; status: number; type: string; message: string };
+  | { kind: "error"; status: number; type: string; message: string }
+  | { kind: "stall"; ms: number }
+  | { kind: "drop" };
 
 export const cleanReview: FakeReview = { summary: "問題なし", findings: [], needs_human_reason: null };
 
@@ -70,6 +72,11 @@ export class FakeAnthropic {
         return Response.json(message([text(scenario.text)], scenario.stopReason));
       case "content":
         return Response.json(message(scenario.content, "end_turn"));
+      case "stall":
+        await new Promise((resolve) => setTimeout(resolve, scenario.ms));
+        return Response.json(message([text(JSON.stringify(cleanReview))], "end_turn"));
+      case "drop":
+        return Response.error();
       case "error":
         return Response.json(
           { type: "error", error: { type: scenario.type, message: scenario.message } },

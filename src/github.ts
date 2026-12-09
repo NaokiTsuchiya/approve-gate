@@ -1,9 +1,26 @@
 import type { CheckRun } from "./delivery.ts";
+import { TransientError } from "./errors.ts";
 import type { Annotation, ChangedFile, Outcome } from "./verdict.ts";
 
 const MAX_FILES = 3000;
 const ANNOTATIONS_PER_REQUEST = 50;
 const SUMMARY_LIMIT = 65_000;
+const REQUEST_TIMEOUT_MS = 10_000;
+
+function retryable(response: Response): boolean {
+  if (response.status >= 500 || response.status === 429) return true;
+  return (
+    response.status === 403 &&
+    (response.headers.has("retry-after") || response.headers.get("x-ratelimit-remaining") === "0")
+  );
+}
+
+interface Reply {
+  status: number;
+  body: string;
+}
+
+const json = <T>(reply: Reply): T => JSON.parse(reply.body) as T;
 
 export interface PullRequest {
   number: number;
@@ -27,47 +44,62 @@ export class GitHub {
   private readonly owner: string;
   private readonly repo: string;
   private readonly baseUrl: string;
+  private readonly timeoutMs: number;
 
-  constructor(token: string, owner: string, repo: string, baseUrl = "https://api.github.com") {
+  constructor(
+    token: string,
+    owner: string,
+    repo: string,
+    baseUrl = "https://api.github.com",
+    timeoutMs = REQUEST_TIMEOUT_MS,
+  ) {
     this.token = token;
     this.owner = owner;
     this.repo = repo;
     this.baseUrl = baseUrl;
+    this.timeoutMs = timeoutMs;
   }
 
   private async request(
     method: string,
     path: string,
     options: { body?: unknown; accept?: string; allowMissing?: boolean } = {},
-  ): Promise<Response> {
+  ): Promise<Reply> {
     const { body, accept = "application/vnd.github+json", allowMissing = false } = options;
-    const response = await fetch(`${this.baseUrl}/repos/${this.owner}/${this.repo}${path}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${this.token}`,
-        accept,
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "approve-gate",
-        ...(body ? { "content-type": "application/json" } : {}),
-      },
-      body: body ? JSON.stringify(body) : null,
-    });
-    if (!response.ok && !(allowMissing && response.status === 404)) {
-      throw new Error(`GitHub ${method} ${path}: ${response.status} ${await response.text()}`);
+    let response: Response;
+    let text: string;
+    try {
+      response = await fetch(`${this.baseUrl}/repos/${this.owner}/${this.repo}${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${this.token}`,
+          accept,
+          "x-github-api-version": "2022-11-28",
+          "user-agent": "approve-gate",
+          ...(body ? { "content-type": "application/json" } : {}),
+        },
+        body: body ? JSON.stringify(body) : null,
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      text = await response.text();
+    } catch (error) {
+      throw new TransientError(`GitHub ${method} ${path}: ${String(error)}`);
     }
-    return response;
+    if (!response.ok && !(allowMissing && response.status === 404)) {
+      const message = `GitHub ${method} ${path}: ${response.status} ${text}`;
+      throw retryable(response) ? new TransientError(message) : new Error(message);
+    }
+    return { status: response.status, body: text };
   }
 
   async pull(number: number): Promise<PullRequest> {
-    const response = await this.request("GET", `/pulls/${number}`);
-    return (await response.json()) as PullRequest;
+    return json(await this.request("GET", `/pulls/${number}`));
   }
 
   async files(number: number): Promise<ChangedFile[]> {
     const files: ChangedFile[] = [];
     for (let page = 1; files.length < MAX_FILES; page++) {
-      const response = await this.request("GET", `/pulls/${number}/files?per_page=100&page=${page}`);
-      const batch = (await response.json()) as ChangedFile[];
+      const batch = json<ChangedFile[]>(await this.request("GET", `/pulls/${number}/files?per_page=100&page=${page}`));
       files.push(...batch);
       if (batch.length < 100) break;
     }
@@ -79,7 +111,7 @@ export class GitHub {
       accept: "application/vnd.github.raw+json",
       allowMissing: true,
     });
-    return response.status === 404 ? null : await response.text();
+    return response.status === 404 ? null : response.body;
   }
 
   async checks(name: string, headSha: string, appId: number): Promise<CheckRun[]> {
@@ -89,7 +121,7 @@ export class GitHub {
         "GET",
         `/commits/${headSha}/check-runs?check_name=${encodeURIComponent(name)}&app_id=${appId}&filter=all&per_page=100&page=${page}`,
       );
-      const batch = ((await response.json()) as { check_runs: CheckRun[] }).check_runs;
+      const batch = json<{ check_runs: CheckRun[] }>(response).check_runs;
       runs.push(...batch.map(({ id, status, external_id }) => ({ id, status, external_id })));
       if (batch.length < 100) return runs;
     }
@@ -99,7 +131,7 @@ export class GitHub {
     const numbers: number[] = [];
     for (let page = 1; ; page++) {
       const response = await this.request("GET", `/pulls?state=open&per_page=100&page=${page}`);
-      const batch = (await response.json()) as { number: number; head: { sha: string } }[];
+      const batch = json<{ number: number; head: { sha: string } }[]>(response);
       numbers.push(...batch.filter((pr) => pr.head.sha === headSha).map((pr) => pr.number));
       if (batch.length < 100) return numbers;
     }
@@ -109,7 +141,7 @@ export class GitHub {
     const response = await this.request("POST", "/check-runs", {
       body: { name, head_sha: headSha, status: "in_progress", external_id: externalId },
     });
-    return ((await response.json()) as { id: number }).id;
+    return json<{ id: number }>(response).id;
   }
 
   async finishCheck(id: number, outcome: Outcome, externalId: string | null): Promise<void> {
@@ -134,11 +166,8 @@ export class GitHub {
   async findComment(number: number, marker: string, appId: number): Promise<number | null> {
     for (let page = 1; ; page++) {
       const response = await this.request("GET", `/issues/${number}/comments?per_page=100&page=${page}`);
-      const comments = (await response.json()) as {
-        id: number;
-        body?: string;
-        performed_via_github_app?: { id: number } | null;
-      }[];
+      const comments =
+        json<{ id: number; body?: string; performed_via_github_app?: { id: number } | null }[]>(response);
       const found = comments.find((c) => c.body?.startsWith(marker) && c.performed_via_github_app?.id === appId);
       if (found) return found.id;
       if (comments.length < 100) return null;
@@ -153,12 +182,7 @@ export class GitHub {
     const ids: number[] = [];
     for (let page = 1; ; page++) {
       const response = await this.request("GET", `/pulls/${number}/reviews?per_page=100&page=${page}`);
-      const reviews = (await response.json()) as {
-        id: number;
-        state: string;
-        body: string;
-        user: { type: string } | null;
-      }[];
+      const reviews = json<{ id: number; state: string; body: string; user: { type: string } | null }[]>(response);
       ids.push(
         ...reviews
           .filter((r) => r.state === "APPROVED" && r.user?.type === "Bot" && r.body.startsWith(marker))

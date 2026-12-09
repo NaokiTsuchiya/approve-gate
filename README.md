@@ -124,6 +124,18 @@ EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm 
 
 環境変数は起動時に検証し、不正なら Lambda の初期化で落ちる。標準ルール（`RULES_DIR` の `standard`）が無い、空、または locked のルールを 1 つも持たないときも、初期化で落ちる（ルールなしですべての PR を承認しないため）。判定のときに有効なルールが 1 つもなければ、人に委ねる。SSM の値が空なら、空の秘密値として使わずにエラーにする。
 
+Lambda と SQS は次の設定を前提にする。
+
+| 設定 | 値 | 理由 |
+|---|---|---|
+| Lambda のタイムアウト | 5 分を勧める（2 分以上） | 残り時間から 30 秒を引いた時刻を判定の締め切りにする。Claude の判定が締め切りを過ぎたら打ち切り、残した 30 秒で check run を「人に委ねる」で閉じる |
+| イベントソースマッピングのバッチサイズ | 1 を勧める | 2 件以上だと、締め切りまで 1 分を切った時点で残りのレコードを処理せずに SQS へ返す |
+| イベントソースマッピングの `FunctionResponseTypes` | `ReportBatchItemFailures` | 失敗したレコードだけを SQS に返す |
+| SQS の `maxReceiveCount`（DLQ へ送るまでの受信回数） | 5 を勧める（3 以上） | 一時的な失敗は 3 回目の受信で諦めて、人に委ねて check run を閉じる。3 より小さいと、閉じる前に DLQ へ行き、check run が実行中のまま残る |
+| SQS の可視性タイムアウト | Lambda のタイムアウトの 6 倍 | 再試行までの待ち時間になる |
+
+GitHub や Claude API の一時的な失敗（5xx・429・接続の失敗・タイムアウト）は、check run を実行中のまま SQS の再試行に回す。クレジット切れのように待っても直らない失敗は、すぐに人に委ねる。分け方は [docs/architecture.md](docs/architecture.md#エラーのとき)。
+
 API の利用額の上限は Anthropic 側（前払いのクレジットと Console のワークスペースの上限）で決める。超えると API がエラーを返し、gate は人に委ねる。
 
 同じ PR への連続した push では、PR の最新でなくなったコミットは判定しない。そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えたものなら、判定しない（check run の Re-run は除く）。照合には check run の `external_id`（`judged:<PR 番号>:<base ブランチ>`）を使う。draft のときの check run、実行中のまま残った check run、ほかの PR の check run は、判定済みとみなさない。実行中のまま残った check run は、SQS の再送のときに引き継いで閉じる。
@@ -132,7 +144,7 @@ API の利用額の上限は Anthropic 側（前払いのクレジットと Cons
 
 App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss、open な PR の一覧)、Contents (read)。購読するイベント: Pull request、Check run。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`・base ブランチを付け替えた `edited`（タイトルや本文だけの `edited` では判定しない）。マージされた `closed` はログに残すだけ。
 
-ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`skipped`・`error`・`dismissed`・`merged` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
+ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`skipped`・`error`・`retry`・`stale`・`dismissed`・`merged` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
 
 ### kill switch（AppConfig の feature flag）
 

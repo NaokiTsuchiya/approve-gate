@@ -32,8 +32,10 @@ flowchart TD
 8. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分が読めるか、差分の大きさ、gate の設定の変更、形の決まった秘密値、ラベル、作者や fork、head のコミットをほかの PR と共有していないかなど）
 9. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する。残りのルール（`check` なし）と差分を Claude に渡し、どのルールに反しているかを返させる
 10. 両方の結果をまとめて判定する。observe モード（リポジトリの `mode`、または kill switch の `observe_all`）なら結論を `neutral` に変える
-11. check run に書く。承認なら approve のレビューを付け、承認でなければ gate が以前に付けた approve を dismiss する。必要なら PR にコメントする
-12. 判定を 1 行の JSON でログに出す
+11. check run に書いて閉じる
+12. PR を読み直す。判定の間に head が進んだ、base が付け替えられた、PR が閉じられた、のどれかなら、PR にはこれ以上触らない
+13. 承認なら approve のレビューを付け、承認でなければ gate が以前に付けた approve を dismiss する。必要なら PR にコメントする
+14. 判定を 1 行の JSON でログに出す
 
 マージされた PR の `closed` は、判定せずにログ（`merged`）に残すだけにする。
 
@@ -107,9 +109,12 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 |---|---|
 | `verdict` | 判定 1 件。`repository`・`number`・`headSha`・`rerun`・`switch`・`mode`・`verdict`・`conclusion`・`rules`（当たったルールの id）・`author`・`authorType`・`fork`・`costUsd`・`durationMs` |
 | `skipped` | 判定しなかった理由（`closed`・`superseded`・`already-reviewed`） |
+| `stale` | 判定の間に PR が変わったので、approve・dismiss・コメントをしなかった。`reason` は `head`・`base`・`closed` |
+| `retry` | 一時的な失敗なので SQS の再試行に回した。`receiveCount` はその配信の受信回数 |
+| `deferred` | 締め切りまでの時間が足りないので、処理せずに SQS に返したレコード |
 | `merged` | マージされた PR。`revertOf` は、GitHub の Revert ボタンが本文に書く `Reverts owner/repo#N` から読んだ、戻した PR の番号 |
 | `dismissed` | 取り下げた approve の id |
-| `error`・`approve-error`・`dismiss-error`・`comment-error`・`delivery-error` | 失敗 |
+| `error`・`approve-error`・`dismiss-error`・`comment-error`・`recheck-error`・`delivery-error` | 失敗 |
 
 CloudWatch Logs Insights で数える例:
 
@@ -131,14 +136,32 @@ filter event = "merged" and revertOf > 0
 
 ## エラーのとき
 
-Claude や GitHub の呼び出しが失敗したら、check run を「人に委ねる」にしてエラーの内容を書く。SQS の再試行には回さない。やり直すときは check run の Re-run を使う。check run を作る前に失敗したとき（App の token が取れないなど）は、SQS が再試行する。check run を閉じる呼び出しまで失敗したときも SQS が再試行し、実行中のまま残った check run を引き継いで判定し直す。
+check run を作った後の失敗は、待てば直る見込みがあるかどうかで扱いを分ける。
+
+| 失敗 | 例 | 扱い |
+|---|---|---|
+| 待てば直る見込みがある | GitHub の 5xx・429・レート制限の 403・接続の失敗・タイムアウト、Claude API の 408・409・429・5xx（529 を含む）・接続の失敗 | check run を実行中のまま残し、SQS の再試行に回す。次の配信が check run を引き継いで判定し直す。3 回目の受信（SQS の `ApproximateReceiveCount`）でも失敗したら、人に委ねて閉じる |
+| 待っても直らない | クレジット切れ、認証の失敗、設定の誤り、判定の締め切り切れ | check run を「人に委ねる」にしてエラーの内容を書く。やり直すときは check run の Re-run を使う |
+
+check run を作る前の失敗（App の token が取れないなど）は、種類を問わず SQS が再試行する。check run を閉じる呼び出しまで失敗したときも SQS が再試行し、実行中のまま残った check run を引き継いで判定し直す。
+
+### 締め切り
+
+Lambda の残り時間から 30 秒を引いた時刻を、その起動の締め切りにする。Claude の判定が締め切りまでに終わらなければ打ち切り、残した 30 秒で check run を「人に委ねる」で閉じる。打ち切った判定は再試行しない（同じ時間と費用をかけて、また打ち切る見込みが高い）。GitHub への呼び出しは 1 回 10 秒で打ち切り、一時的な失敗として扱う。
+
+1 回の起動に複数のレコードがあるとき、締め切りまで 1 分を切っていたら、残りのレコードは処理せずに SQS に返す。
+
+### 判定の最中に PR が変わったとき
+
+Claude の応答を待つ間に push されると、古いコミットのジョブが、新しいコミットへの approve を dismiss したり、古い結果でコメントを上書きしたりしうる。そこで、check run を閉じた後、approve・dismiss・コメントの前に PR を読み直す。head が進んだ、base が付け替えられた、PR が閉じられた、のどれかなら PR には触らない（変わった後の状態は、その webhook のジョブが判定する）。読み直しに失敗したときも触らない。check run は古いコミットに付くので、閉じても新しいコミットの required check には影響しない。
 
 ## コード
 
 | ファイル | 内容 |
 |---|---|
 | `src/handler.ts` | Lambda の入口。SSM・GitHub App・Anthropic の client をつないで `worker.ts` に渡す |
-| `src/worker.ts` | 1 件の配信の処理。スキップの判定、check run とコメントの書き込み、エラーのときの扱い |
+| `src/worker.ts` | 1 件の配信の処理。スキップの判定、check run とコメントの書き込み、エラーのときの扱い（再試行に回すか、人に委ねるか） |
+| `src/errors.ts` | 待てば直る見込みのある失敗（`TransientError`） |
 | `src/flags.ts` | kill switch の feature flag。AppConfig Agent を読む OpenFeature の provider と、それを使う判定 |
 | `src/delivery.ts` | webhook の中身から、判定する PR とコミット、またはマージされた PR を取り出す。判定済みかどうかの照合 |
 | `src/gate.ts` | 設定の読み込み、機械のチェック、Claude の呼び出しの順序 |
