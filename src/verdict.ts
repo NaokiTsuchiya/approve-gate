@@ -31,6 +31,8 @@ export interface Outcome {
 export interface ChangedFile {
   filename: string;
   previous_filename?: string;
+  status?: string;
+  sha?: string;
   additions: number;
   deletions: number;
   patch?: string;

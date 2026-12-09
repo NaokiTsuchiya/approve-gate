@@ -50,6 +50,7 @@ with:
 | `added-pattern` | `patterns`（正規表現の配列）、`paths`（絞り込み）、`message` | 追加した行が正規表現に合う。行ごとに annotation を付ける |
 | `max-changed-lines` | `max` | 追加と削除の行数の合計が `max` を超える |
 | `complete-diff` | なし | GitHub が差分の本文（`patch`）を返さなかったファイルがある（行数が 0 のバイナリなどは除く）、または変更したファイルが一覧の上限（3000 件）を超えた |
+| `unreadable-change` | `allow`（対象から外す glob の配列、省略可） | 差分に中身が出ない変更がある。バイナリの追加や差し替え、モードだけの変更（`patch` がなく行数が 0。リネームだけ・削除・空のファイルの追加は除く）、サブモジュールの指すコミットの変更 |
 | `labels` | `names`（ラベル名の配列）、`message` | PR に一覧のラベルが付いている |
 | `shared-head` | なし | 同じコミットを head にする open な PR がほかにある |
 | `author` | `logins`（作者の login、大文字小文字を区別しない）、`types`（`User` / `Bot` / `Organization`）、`fork`（`true`）、`branches`（head のブランチの glob）、`message` | どれか 1 つの条件に合う。1 つ以上を指定する |
@@ -60,6 +61,9 @@ with:
 - `human-requested`（locked）: `approve-gate/human` のラベルが付いている。作者やレビュアーが人のレビューを頼むのに使う
 - `shared-head`（locked）: 同じコミットを head にする open な PR がほかにある。check run は PR ではなくコミットに付くので、片方の判定がもう片方の required check も満たしてしまう。どの PR も人に委ね、片方を閉じてから Re-run する
 - `fork-pr`: fork からの PR。`disable` で外せる
+- `ci-definition-change`: `.github/workflows/**`・`.github/actions/**`・`CODEOWNERS` を変えている。秘密値と権限を持って動く場所なので、Claude の判定だけに頼らない。`disable` で外せる
+- `unreadable-change`: バイナリやサブモジュールのように、差分に中身が出ない変更がある。`override` の `with.allow` で、バイナリを置く場所を外せる
+- `invisible-characters`: 双方向の制御文字やゼロ幅の文字を追加している。人が見る差分と、コンパイラや Claude が読む中身が食い違う。絵文字をつなぐ U+200D と行頭の BOM は除く
 - `diff-size`・`gate-config-change`・`known-secret-formats`
 
 `approve-gate` で始まるラベルを付けたり外したりすると、同じコミットを判定し直す（ほかのラベルでは判定しない）。リポジトリで `labels` のルールを足すときも、ラベル名を `approve-gate` で始めると付け外しで判定し直す。

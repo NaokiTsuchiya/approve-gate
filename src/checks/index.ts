@@ -8,6 +8,7 @@ import { completeDiff } from "./complete-diff.ts";
 import { labels } from "./labels.ts";
 import { maxChangedLines } from "./max-changed-lines.ts";
 import { sharedHead } from "./shared-head.ts";
+import { unreadableChange } from "./unreadable-change.ts";
 
 export type { CheckContext } from "./checker.ts";
 
@@ -20,6 +21,7 @@ const CHECKERS: Checker<any>[] = [
   labels,
   author,
   sharedHead,
+  unreadableChange,
 ];
 
 const byName = new Map(CHECKERS.map((checker) => [checker.name, checker]));

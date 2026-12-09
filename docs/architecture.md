@@ -29,7 +29,7 @@ flowchart TD
 5. kill switch（AppConfig の feature flag）を読む。`stop_gate` なら Claude を呼ばずに人に委ねる（10 へ）
 6. 設定 `.github/approve-gate.yml` を **PR の base** から読み、標準ルールと合成する
 7. draft なら、判定せずに `neutral` で終える
-8. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分が読めるか、差分の大きさ、gate の設定の変更、形の決まった秘密値、ラベル、作者や fork、head のコミットをほかの PR と共有していないかなど）
+8. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分が読めるか、差分の大きさ、gate の設定や CI の定義の変更、形の決まった秘密値、見えない文字、バイナリやサブモジュール、ラベル、作者や fork、head のコミットをほかの PR と共有していないかなど）
 9. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する。残りのルール（`check` なし）と差分を Claude に渡し、どのルールに反しているかを返させる
 10. 両方の結果をまとめて判定する。observe モード（リポジトリの `mode`、または kill switch の `observe_all`）なら結論を `neutral` に変える
 11. check run に書いて閉じる
