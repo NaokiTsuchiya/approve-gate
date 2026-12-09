@@ -140,7 +140,10 @@ test("the GitHub API URL, the rules directory and the default effort come from t
     const dir = mkdtempSync(join(tmpdir(), "rules-"));
     t.after(() => rmSync(dir, { recursive: true }));
     mkdirSync(join(dir, "standard"));
-    writeFileSync(join(dir, "standard", "only.md"), "---\nid: only\nseverity: human\n---\n唯一のルール\n");
+    writeFileSync(
+      join(dir, "standard", "only.md"),
+      "---\nid: only\nseverity: human\nlocked: true\n---\n唯一のルール\n",
+    );
     addPullRequest(github);
     const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const handler = createHandler({ ...env, GITHUB_API_URL: GHES_API_URL, RULES_DIR: dir }, ssm, () => {});
@@ -152,6 +155,23 @@ test("the GitHub API URL, the rules directory and the default effort come from t
     assert.match(JSON.stringify(request?.system), /<rule id=\\"only\\" severity=\\"human\\">/);
     assert.doesNotMatch(JSON.stringify(request?.system), /no-secrets/);
   }));
+
+test("standard rules that are missing, empty or without a locked rule fail at start-up", (t) => {
+  const { ssm } = store({});
+  const dir = mkdtempSync(join(tmpdir(), "rules-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const invalid = { message: `invalid rules: ${join(dir, "standard")} is missing or has no locked rule` };
+  assert.throws(() => createHandler({ ...env, RULES_DIR: dir }, ssm), invalid);
+  mkdirSync(join(dir, "standard"));
+  assert.throws(() => createHandler({ ...env, RULES_DIR: dir }, ssm), invalid);
+  writeFileSync(join(dir, "standard", "soft.md"), "---\nid: soft\nseverity: human\n---\n外せるルール\n");
+  assert.throws(() => createHandler({ ...env, RULES_DIR: dir }, ssm), invalid);
+  writeFileSync(
+    join(dir, "standard", "hard.md"),
+    "---\nid: hard\nseverity: human\nlocked: true\n---\n外せないルール\n",
+  );
+  assert.doesNotThrow(() => createHandler({ ...env, RULES_DIR: dir }, ssm));
+});
 
 test("a missing SSM parameter is an error", () =>
   withFakes(async ({ github }) => {

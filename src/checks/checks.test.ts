@@ -16,6 +16,7 @@ const context = (files: ChangedFile[]) => ({
   baseRef: "main",
   files,
   changedFiles: files.length,
+  sharedWith: [] as number[],
 });
 const rule = (name: string, params: unknown): Rule => ({
   id: name,
@@ -97,6 +98,7 @@ test("parseCheck rejects unknown checkers and invalid params", () => {
     "complete-diff",
     "labels",
     "max-changed-lines",
+    "shared-head",
   ]);
   assert.throws(() => parseCheck("nope", {}), /nope というチェッカーはない/);
   assert.throws(() => parseCheck("max-changed-lines", { max: -1 }), /max/);
@@ -164,7 +166,7 @@ test("parseCheck explains what is wrong", () => {
     () => parseCheck("nope", {}),
     (error: Error) =>
       error.message ===
-      "check: nope というチェッカーはない（changed-paths, added-pattern, max-changed-lines, complete-diff, labels, author）",
+      "check: nope というチェッカーはない（changed-paths, added-pattern, max-changed-lines, complete-diff, labels, author, shared-head）",
   );
   assert.throws(
     () => parseCheck("changed-paths", { paths: [] }),
@@ -254,4 +256,18 @@ test("author needs at least one condition and rejects empty lists", () => {
   assert.throws(() => parseCheck("author", { branches: [""] }), /branches\.0/);
   for (const params of [{ logins: ["a"] }, { types: ["Bot"] }, { fork: true }, { branches: ["a"] }])
     assert.deepEqual(parseCheck("author", params).params, params);
+});
+
+test("shared-head reports the other open PRs that use the same head commit", () => {
+  const alone = context([]);
+  assert.deepEqual(runChecks([rule("shared-head", {})], alone), []);
+  assert.deepEqual(runChecks([rule("shared-head", {})], { ...alone, sharedWith: [4, 9] }), [
+    {
+      rule_id: "shared-head",
+      path: "",
+      line: null,
+      message: "head のコミットを #4、#9 も使っている。check run はコミットに付くので、PR ごとに判定を分けられない",
+      source: "check",
+    },
+  ]);
 });

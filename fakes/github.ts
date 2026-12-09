@@ -29,6 +29,7 @@ export interface FakeCheckRun {
   head_sha: CheckRunSchema["head_sha"];
   status: CheckRunSchema["status"];
   conclusion: CheckRunSchema["conclusion"];
+  external_id: CheckRunSchema["external_id"];
   app: { id: number };
   output: { title: string | null; summary: string | null };
   annotations: { path: string; start_line: number; annotation_level: string; message: string }[];
@@ -199,6 +200,15 @@ export class FakeGitHub {
   private readonly routes: Route[] = [
     {
       method: "GET",
+      pattern: /^\/pulls$/,
+      handle: (_, { repo, url }) => {
+        const state = url.searchParams.get("state") ?? "open";
+        const pulls = [...repo.pulls.values()].filter((pr) => state === "all" || pr.state === state);
+        return json(this.page(pulls, url));
+      },
+    },
+    {
+      method: "GET",
       pattern: /^\/pulls\/(\d+)$/,
       handle: (m, { repo }) => {
         const pr = repo.pulls.get(Number(m[1]));
@@ -231,14 +241,19 @@ export class FakeGitHub {
           (run) =>
             run.head_sha === m[1] && (!checkName || run.name === checkName) && (!appId || run.app.id === Number(appId)),
         );
-        return json({ total_count: runs.length, check_runs: runs });
+        return json({ total_count: runs.length, check_runs: this.page(runs, url) });
       },
     },
     {
       method: "POST",
       pattern: /^\/check-runs$/,
       handle: (_, { body }) => {
-        const input = body as { name: string; head_sha: string; status: FakeCheckRun["status"] };
+        const input = body as {
+          name: string;
+          head_sha: string;
+          status: FakeCheckRun["status"];
+          external_id?: string;
+        };
         if (!["queued", "in_progress", "completed"].includes(input.status)) return json({ message: "bad status" }, 422);
         const run: FakeCheckRun = {
           id: this.nextId++,
@@ -246,6 +261,7 @@ export class FakeGitHub {
           head_sha: input.head_sha,
           status: input.status,
           conclusion: null,
+          external_id: input.external_id ?? null,
           app: { id: this.appId },
           output: { title: null, summary: null },
           annotations: [],
@@ -264,6 +280,7 @@ export class FakeGitHub {
         const input = body as {
           status?: FakeCheckRun["status"];
           conclusion?: FakeCheckRun["conclusion"];
+          external_id?: string;
           output?: { title: string; summary: string; annotations?: FakeCheckRun["annotations"] };
         };
         if (input.output?.annotations && input.output.annotations.length > 50)
@@ -271,6 +288,7 @@ export class FakeGitHub {
         run.updates++;
         if (input.status) run.status = input.status;
         if (input.conclusion) run.conclusion = input.conclusion;
+        if (input.external_id) run.external_id = input.external_id;
         if (input.output) {
           run.output = { title: input.output.title, summary: input.output.summary };
           run.annotations.push(...(input.output.annotations ?? []));

@@ -21,7 +21,7 @@ CI の完了は待たない。gate は「人が見なくてよいか」、CI は
 
 `neutral` は required check を通る。observe モードは、gate を required にする前の試運転に使う（承認のために人の approve が要る設定なら、observe の間は人がレビューする）。
 
-gate は承認するかどうかを決めるだけで、直し方は求めない。ルールの重さはルールの定義で決まり、Claude が返すのは「どのルールに反しているか」だけ。
+gate は承認するかどうかを決めるだけで、直し方は求めない。ルールの重さはルールの定義で決まり、Claude が返すのは「どのルールに反しているか」だけ。Claude の応答は、渡したルールの id だけを返せる形（enum）で受け取る。渡していない id を返した応答は判定として使わず、人に委ねる。
 
 ## ルール
 
@@ -51,12 +51,14 @@ with:
 | `max-changed-lines` | `max` | 追加と削除の行数の合計が `max` を超える |
 | `complete-diff` | なし | GitHub が差分の本文（`patch`）を返さなかったファイルがある（行数が 0 のバイナリなどは除く）、または変更したファイルが一覧の上限（3000 件）を超えた |
 | `labels` | `names`（ラベル名の配列）、`message` | PR に一覧のラベルが付いている |
+| `shared-head` | なし | 同じコミットを head にする open な PR がほかにある |
 | `author` | `logins`（作者の login、大文字小文字を区別しない）、`types`（`User` / `Bot` / `Organization`）、`fork`（`true`）、`branches`（head のブランチの glob）、`message` | どれか 1 つの条件に合う。1 つ以上を指定する |
 
 標準ルールのうち、人に委ねる条件を機械で決めるもの:
 
 - `complete-diff`（locked）: 読めない差分は確かめようがないので人に委ねる
 - `human-requested`（locked）: `approve-gate/human` のラベルが付いている。作者やレビュアーが人のレビューを頼むのに使う
+- `shared-head`（locked）: 同じコミットを head にする open な PR がほかにある。check run は PR ではなくコミットに付くので、片方の判定がもう片方の required check も満たしてしまう。どの PR も人に委ね、片方を閉じてから Re-run する
 - `fork-pr`: fork からの PR。`disable` で外せる
 - `diff-size`・`gate-config-change`・`known-secret-formats`
 
@@ -120,13 +122,15 @@ EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm 
 | `APPCONFIG_APPLICATION` / `APPCONFIG_ENVIRONMENT` / `APPCONFIG_PROFILE` | kill switch の feature flag を置く AppConfig のアプリケーション・環境・構成プロファイル（3 つそろえる。省略すると kill switch なし） |
 | `APPCONFIG_AGENT_URL` | AppConfig Agent の URL（既定 `http://localhost:2772`、Lambda extension の既定のポート） |
 
-環境変数は起動時に検証し、不正なら Lambda の初期化で落ちる。SSM の値が空なら、空の秘密値として使わずにエラーにする。
+環境変数は起動時に検証し、不正なら Lambda の初期化で落ちる。標準ルール（`RULES_DIR` の `standard`）が無い、空、または locked のルールを 1 つも持たないときも、初期化で落ちる（ルールなしですべての PR を承認しないため）。判定のときに有効なルールが 1 つもなければ、人に委ねる。SSM の値が空なら、空の秘密値として使わずにエラーにする。
 
 API の利用額の上限は Anthropic 側（前払いのクレジットと Console のワークスペースの上限）で決める。超えると API がエラーを返し、gate は人に委ねる。
 
-同じ PR への連続した push では、PR の最新でなくなったコミットは判定しない。同じコミットに approve-gate の check run がすでにあれば判定しない（check run の Re-run は除く）。
+同じ PR への連続した push では、PR の最新でなくなったコミットは判定しない。そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えたものなら、判定しない（check run の Re-run は除く）。照合には check run の `external_id`（`judged:<PR 番号>:<base ブランチ>`）を使う。draft のときの check run、実行中のまま残った check run、ほかの PR の check run は、判定済みとみなさない。実行中のまま残った check run は、SQS の再送のときに引き継いで閉じる。
 
-App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss)、Contents (read)。購読するイベント: Pull request、Check run。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`。マージされた `closed` はログに残すだけ。
+配信が届かずに check run が付かないときは、`approve-gate` で始まるラベルを付けて外すと判定し直す。
+
+App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss、open な PR の一覧)、Contents (read)。購読するイベント: Pull request、Check run。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`・base ブランチを付け替えた `edited`（タイトルや本文だけの `edited` では判定しない）。マージされた `closed` はログに残すだけ。
 
 ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`skipped`・`error`・`dismissed`・`merged` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
 

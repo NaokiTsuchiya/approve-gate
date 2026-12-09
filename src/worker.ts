@@ -1,4 +1,14 @@
-import { CHECK_NAME, type Job, jobFromDelivery, mergedFromDelivery, type Skip, skipReason } from "./delivery.ts";
+import {
+  CHECK_NAME,
+  checkIds,
+  type Job,
+  jobFromDelivery,
+  latestCheck,
+  mergedFromDelivery,
+  resumableCheck,
+  type Skip,
+  skipReason,
+} from "./delivery.ts";
 import { type GateDeps, type GateResult, runGate } from "./gate.ts";
 import { type GitHub, isFork } from "./github.ts";
 import {
@@ -16,7 +26,8 @@ export type GitHubClient = Pick<
   | "pull"
   | "files"
   | "fileAt"
-  | "hasCheck"
+  | "checks"
+  | "pullsWithHead"
   | "startCheck"
   | "finishCheck"
   | "findComment"
@@ -83,6 +94,7 @@ const STOPPED: GateResult = {
   costUsd: 0,
   mode: "enforce",
   rules: [],
+  judged: true,
   outcome: humanOutcome("gate を止めているので判定していない（kill switch）。人がレビューする。"),
 };
 
@@ -90,13 +102,15 @@ export async function processJob(job: Job, deps: WorkerDeps): Promise<JobResult>
   const startedAt = deps.now();
   const github = await deps.github(job);
   const pr = await github.pull(job.number);
-  const skipped = skipReason(job, pr, await github.hasCheck(CHECK_NAME, job.headSha, deps.appId));
+  const latest = latestCheck(await github.checks(CHECK_NAME, job.headSha, deps.appId));
+  const skipped = skipReason(job, pr, latest);
   if (skipped) {
     deps.log({ event: "skipped", ...where(job), reason: skipped });
     return { skipped };
   }
 
-  const checkId = await github.startCheck(CHECK_NAME, job.headSha);
+  const ids = checkIds(pr);
+  const checkId = resumableCheck(pr, latest) ?? (await github.startCheck(CHECK_NAME, job.headSha, ids.started));
   try {
     const gateSwitch = await deps.gateSwitch(`${job.owner}/${job.repo}`);
     const result =
@@ -104,13 +118,14 @@ export async function processJob(job: Job, deps: WorkerDeps): Promise<JobResult>
         ? STOPPED
         : await runGate(`${job.owner}/${job.repo}`, pr, {
             files: () => github.files(job.number),
+            sharedWith: async () => (await github.pullsWithHead(job.headSha)).filter((n) => n !== job.number),
             fileAt: (path, ref) => github.fileAt(path, ref),
             standardRules: deps.standardRules,
             review: deps.review,
           });
     const mode = gateSwitch === "observe" ? "observe" : result.mode;
     const outcome = mode === "observe" ? observed(result.outcome) : result.outcome;
-    await github.finishCheck(checkId, outcome);
+    await github.finishCheck(checkId, outcome, result.judged ? ids.judged : null);
     await settleApproval(github, job, outcome, deps);
     await comment(github, job, outcome, deps);
     deps.log({
@@ -133,7 +148,7 @@ export async function processJob(job: Job, deps: WorkerDeps): Promise<JobResult>
     const message = error instanceof Error ? error.message : String(error);
     deps.log({ event: "error", ...where(job), error: message });
     const outcome = humanOutcome(`gate がエラーで止まった: ${message}\n\nやり直すときは check run の Re-run を使う。`);
-    await github.finishCheck(checkId, outcome);
+    await github.finishCheck(checkId, outcome, ids.judged);
     await settleApproval(github, job, outcome, deps);
     await comment(github, job, outcome, deps);
     return { error: message };

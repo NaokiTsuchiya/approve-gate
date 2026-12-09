@@ -53,6 +53,15 @@ const standard: Rule[] = [
     source: "standard",
     check: { name: "added-pattern", params: { patterns: ["TODO"] } },
   },
+  {
+    id: "shared-head",
+    title: "H",
+    severity: "human",
+    locked: true,
+    body: "",
+    source: "standard",
+    check: { name: "shared-head", params: {} },
+  },
 ];
 
 interface Options {
@@ -60,6 +69,7 @@ interface Options {
   changed?: ChangedFile[];
   config?: string | null;
   standardRules?: GateDeps["standardRules"];
+  sharedWith?: number[];
 }
 
 function setup(options: Options = {}) {
@@ -85,6 +95,7 @@ function setup(options: Options = {}) {
   };
   const deps: GateDeps = {
     files: async () => options.changed ?? [{ filename: "a.ts", additions: 1, deletions: 1, patch: "+x" }],
+    sharedWith: async () => options.sharedWith ?? [],
     fileAt: async (_path, ref) => {
       calls.configRef = ref;
       return options.config ?? null;
@@ -107,6 +118,7 @@ test("clean PR is approved, reads config from base and reports its cost", async 
   assert.equal(result.outcome.conclusion, "success");
   assert.equal(result.outcome.summary, "ok");
   assert.equal(result.costUsd, 0.1);
+  assert.equal(result.judged, true);
   assert.equal(calls.configRef, "base");
   assert.equal(calls.body, "");
 });
@@ -117,6 +129,7 @@ test("draft PRs are not reviewed", async () => {
     costUsd: 0,
     mode: "enforce",
     rules: [],
+    judged: false,
     outcome: {
       verdict: "needs_human",
       conclusion: "neutral",
@@ -200,19 +213,67 @@ test("unknown extends falls back to standard with a warning", async () => {
   assert.deepEqual(calls.reviewedRules, ["s"]);
 });
 
-test("without any standard rules, only the repository's checks decide", async () => {
+test("without model rules, only the checks decide", async () => {
   const { pr, deps, calls } = setup({
-    standardRules: () => null,
-    config: "extends: gone\n",
+    standardRules: (set) => (set === "standard" ? [] : null),
+    config:
+      "extends: gone\nrules:\n  - id: migrations\n    severity: human\n    check: changed-paths\n    with:\n      paths: ['db/**']\n",
     pr: { body: "説明" },
   });
-  const { outcome, costUsd } = await runGate("o/r", pr, deps);
+  const { outcome, costUsd, judged } = await runGate("o/r", pr, deps);
   assert.equal(outcome.verdict, "approve");
   assert.equal(
     outcome.summary,
     "機械のチェックだけで判定した。\n\n### ルール設定の警告\n- extends: gone という標準ルールはないので standard を使った",
   );
   assert.equal(costUsd, 0);
+  assert.equal(judged, true);
+  assert.equal(calls.review, 0);
+});
+
+test("a PR with no rule at all goes to a human", async () => {
+  const { pr, deps, calls } = setup({
+    standardRules: (set) => (set === "standard" ? [] : null),
+    config: "extends: gone\nmode: observe\n",
+  });
+  assert.deepEqual(await runGate("o/r", pr, deps), {
+    costUsd: 0,
+    mode: "observe",
+    rules: [],
+    judged: true,
+    outcome: {
+      verdict: "needs_human",
+      conclusion: "action_required",
+      title: "人に委ねる",
+      summary: [
+        "判定していない。",
+        "",
+        "### 人に委ねる理由",
+        "- 有効なルールが 1 つもないので、承認してよいかを確かめられない",
+        "",
+        "### ルール設定の警告",
+        "- extends: gone という標準ルールはないので standard を使った",
+      ].join("\n"),
+      annotations: [],
+    },
+  });
+  assert.equal(calls.review, 0);
+});
+
+test("a standard rule set that cannot be read is an error, not an empty rule set", async () => {
+  const missing = setup({ standardRules: () => null });
+  await assert.rejects(runGate("o/r", missing.pr, missing.deps), { message: "標準ルール（standard）を読めない" });
+  const fallback = setup({ standardRules: () => null, config: "extends: gone\n" });
+  await assert.rejects(runGate("o/r", fallback.pr, fallback.deps), { message: "標準ルール（standard）を読めない" });
+});
+
+test("a head commit shared with another open PR goes to a human without calling the model", async () => {
+  const { pr, deps, calls } = setup({ sharedWith: [7] });
+  const result = await runGate("o/r", pr, deps);
+  assert.equal(result.outcome.verdict, "needs_human");
+  assert.deepEqual(result.rules, ["shared-head"]);
+  assert.equal(result.judged, true);
+  assert.match(result.outcome.summary, /head のコミットを #7 も使っている/);
   assert.equal(calls.review, 0);
 });
 
@@ -238,6 +299,7 @@ test("the author, branch, labels, fork and file count reach the checks and the m
     labels: ["x", "y"],
     baseRef: "main",
     changedFiles: 1,
+    sharedWith: [],
   });
 
   const forked = setup({ pr: { head: { sha: "head", ref: "f", repo: { full_name: "other/r" } } } });

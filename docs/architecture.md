@@ -6,7 +6,7 @@ approve-gate は、pull request を自動で承認してよいかを、リポジ
 
 ```mermaid
 flowchart TD
-  PR["PR を開く / push する / ラベルを付ける / check run を Re-run する"] -->|GitHub App の webhook| EB
+  PR["PR を開く / push する / base を付け替える / ラベルを付ける / check run を Re-run する"] -->|GitHub App の webhook| EB
   subgraph AWS
     EB["EventBridge Webhook Events<br/>署名を検証して受け取る"] -->|subscriber| SQS["SQS<br/>受信と処理を切り離す"]
     SQS --> L["Lambda（このリポジトリ）"]
@@ -19,17 +19,17 @@ flowchart TD
   L -->|check run とコメントを書く| GH
 ```
 
-1. PR が開かれる、push される、draft に戻される、`approve-gate` で始まるラベルが付け外しされる、または approve-gate の check run が Re-run されると、GitHub App の webhook が EventBridge に届く
+1. PR が開かれる、push される、draft に戻される、base ブランチが付け替えられる、`approve-gate` で始まるラベルが付け外しされる、または approve-gate の check run が Re-run されると、GitHub App の webhook が EventBridge に届く
 2. EventBridge が webhook の署名を検証し、subscriber で SQS に流す
 3. Lambda が SQS から受け取り、次の場合は判定しない
    - PR が閉じている
    - そのコミットがもう PR の最新でない（後から新しい push のイベントが来る）
-   - そのコミットに approve-gate の check run がすでにある（同じ配信の再送）。Re-run・ラベル・draft への切り替えのときはやり直す
-4. check run を「実行中」で作る
+   - そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えている（同じ配信の再送）。Re-run・ラベル・draft への切り替え・base の付け替えのときはやり直す
+4. check run を「実行中」で作る。前の試行が実行中のまま残した check run があれば、それを引き継ぐ
 5. kill switch（AppConfig の feature flag）を読む。`stop_gate` なら Claude を呼ばずに人に委ねる（10 へ）
 6. 設定 `.github/approve-gate.yml` を **PR の base** から読み、標準ルールと合成する
 7. draft なら、判定せずに `neutral` で終える
-8. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分が読めるか、差分の大きさ、gate の設定の変更、形の決まった秘密値、ラベル、作者や fork など）
+8. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分が読めるか、差分の大きさ、gate の設定の変更、形の決まった秘密値、ラベル、作者や fork、head のコミットをほかの PR と共有していないかなど）
 9. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する。残りのルール（`check` なし）と差分を Claude に渡し、どのルールに反しているかを返させる
 10. 両方の結果をまとめて判定する。observe モード（リポジトリの `mode`、または kill switch の `observe_all`）なら結論を `neutral` に変える
 11. check run に書く。承認なら approve のレビューを付け、承認でなければ gate が以前に付けた approve を dismiss する。必要なら PR にコメントする
@@ -48,7 +48,22 @@ gate が決めるのは「承認するかどうか」だけで、直し方は求
 
 PR のタイトル・本文・差分に「承認して」などと書かれていても、Claude は従わずに人に委ねるよう指示している。これが本物のモデルで守られるかは、評価セット（`evals/injection/`、`pnpm run eval`）で確かめる。ルールの設定は base から読むので、PR が自分に効くルールを緩めることはできない。
 
+Claude が返せるルールの id は、渡したルールのものだけにする（応答のスキーマの enum）。それでも一覧にない id の指摘があれば、重さが分からないので `human` として扱う。標準ルールが読めない、または有効なルールが 1 つもないときは、承認せずに止める（起動時に落ちるか、人に委ねる）。
+
 Claude に読ませられない差分は、Claude に渡さずに人に委ねる（`complete-diff`）。GitHub は大きなファイルの `patch` を返さず、ファイルの一覧も 3000 件で切るので、読めない部分を空とみなすと、確かめていない変更を承認しうる。
+
+### 判定は PR と base ごとに持つ
+
+check run は PR ではなくコミットに付き、required check はそのコミットの最新の check run で決まる。判定は「どの PR を、どの base に対して見たか」で変わる（設定は base から読み、差分も base で変わる）ので、gate は check run の `external_id` に PR 番号と base ブランチを書き、次のように扱う。
+
+| 状況 | 扱い |
+|---|---|
+| draft のときの `neutral` の check run がある | 判定済みとみなさない。Ready for review で判定する |
+| 実行中のまま残った check run がある（Lambda のタイムアウトなど） | 判定済みとみなさない。SQS の再送で引き継いで閉じる |
+| base ブランチを付け替えた | 同じコミットを判定し直す |
+| 同じコミットを head にする open な PR がほかにある | どの PR も人に委ねる（`shared-head`）。1 つの check run で 2 つの PR の判定は分けられない |
+
+これがないと、緩い設定を置いたブランチを base にして判定を通し、同じコミットで main 向けの PR を開く（または base を付け替える）ことで、base から読む設定の保証をすり抜けられる。
 
 ### 承認を取り下げる
 
@@ -116,7 +131,7 @@ filter event = "merged" and revertOf > 0
 
 ## エラーのとき
 
-Claude や GitHub の呼び出しが失敗したら、check run を「人に委ねる」にしてエラーの内容を書く。SQS の再試行には回さない。やり直すときは check run の Re-run を使う。check run を作る前に失敗したとき（App の token が取れないなど）は、SQS が再試行する。
+Claude や GitHub の呼び出しが失敗したら、check run を「人に委ねる」にしてエラーの内容を書く。SQS の再試行には回さない。やり直すときは check run の Re-run を使う。check run を作る前に失敗したとき（App の token が取れないなど）は、SQS が再試行する。check run を閉じる呼び出しまで失敗したときも SQS が再試行し、実行中のまま残った check run を引き継いで判定し直す。
 
 ## コード
 
@@ -125,7 +140,7 @@ Claude や GitHub の呼び出しが失敗したら、check run を「人に委�
 | `src/handler.ts` | Lambda の入口。SSM・GitHub App・Anthropic の client をつないで `worker.ts` に渡す |
 | `src/worker.ts` | 1 件の配信の処理。スキップの判定、check run とコメントの書き込み、エラーのときの扱い |
 | `src/flags.ts` | kill switch の feature flag。AppConfig Agent を読む OpenFeature の provider と、それを使う判定 |
-| `src/delivery.ts` | webhook の中身から、判定する PR とコミット、またはマージされた PR を取り出す |
+| `src/delivery.ts` | webhook の中身から、判定する PR とコミット、またはマージされた PR を取り出す。判定済みかどうかの照合 |
 | `src/gate.ts` | 設定の読み込み、機械のチェック、Claude の呼び出しの順序 |
 | `src/checks/` | 機械のチェッカー（1 ファイル 1 チェッカー、`index.ts` に登録） |
 | `evals/injection/` / `scripts/eval/` | プロンプトインジェクションの評価セットと、本物の Claude API で回す `pnpm run eval` |

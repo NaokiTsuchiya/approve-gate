@@ -42,6 +42,17 @@
       }
     },
     {
+      "name": "no other open pull request",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/repos/[^/]+/[^/]+/pulls"
+      },
+      "response": {
+        "status": 200,
+        "jsonBody": []
+      }
+    },
+    {
       "name": "update a check run",
       "request": {
         "method": "PATCH",

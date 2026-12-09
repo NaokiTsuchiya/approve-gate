@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Job, jobFromDelivery, mergedFromDelivery, skipReason } from "./delivery.ts";
+import {
+  type CheckRun,
+  checkIds,
+  type Job,
+  jobFromDelivery,
+  latestCheck,
+  mergedFromDelivery,
+  resumableCheck,
+  skipReason,
+} from "./delivery.ts";
 
 const common = { installation: { id: 7 }, repository: { name: "infra", owner: { login: "o" } } };
 const pullRequest = (number: number) => ({ number, head: { sha: `sha${number}` } });
@@ -58,15 +67,50 @@ test("re-run of our own check run becomes a rerun job; other check runs do not",
 
 const job: Job = { owner: "o", repo: "r", number: 1, installationId: 7, headSha: "new", rerun: false };
 
+const open = { number: 1, state: "open", head: { sha: "new" }, base: { ref: "main" } };
+const run = (external_id: string | null, status = "completed", id = 5): CheckRun => ({ id, status, external_id });
+
 test("skipReason drops closed PRs, superseded heads and duplicate deliveries", () => {
-  assert.equal(skipReason(job, { state: "closed", head: { sha: "new" } }, false), "closed");
-  assert.equal(skipReason(job, { state: "open", head: { sha: "newer" } }, false), "superseded");
-  assert.equal(skipReason(job, { state: "open", head: { sha: "new" } }, true), "already-reviewed");
-  assert.equal(skipReason(job, { state: "open", head: { sha: "new" } }, false), null);
+  const judged = run("judged:1:main");
+  assert.equal(skipReason(job, { ...open, state: "closed" }, null), "closed");
+  assert.equal(skipReason(job, { ...open, head: { sha: "newer" } }, null), "superseded");
+  assert.equal(skipReason(job, open, judged), "already-reviewed");
+  assert.equal(skipReason(job, open, null), null);
+});
+
+test("only a check judged for this PR and base counts as already reviewed", () => {
+  assert.equal(skipReason(job, open, run("started:1:main")), null);
+  assert.equal(skipReason(job, open, run("judged:2:main")), null);
+  assert.equal(skipReason(job, open, run("judged:1:release")), null);
+  assert.equal(skipReason(job, open, run(null)), null);
+  assert.equal(skipReason(job, { ...open, base: { ref: "release" } }, run("judged:1:release")), "already-reviewed");
 });
 
 test("an explicit re-run reviews again even if a check exists", () => {
-  assert.equal(skipReason({ ...job, rerun: true }, { state: "open", head: { sha: "new" } }, true), null);
+  assert.equal(skipReason({ ...job, rerun: true }, open, run("judged:1:main")), null);
+});
+
+test("check ids name the PR and its base branch", () => {
+  assert.deepEqual(checkIds({ number: 12, base: { ref: "release/1" } }), {
+    started: "started:12:release/1",
+    judged: "judged:12:release/1",
+  });
+});
+
+test("the latest check run is the one with the highest id", () => {
+  assert.equal(latestCheck([]), null);
+  assert.equal(latestCheck([run(null, "completed", 3), run(null, "completed", 9), run(null, "completed", 4)])?.id, 9);
+  assert.equal(latestCheck([run(null, "completed", 9), run(null, "completed", 3)])?.id, 9);
+  assert.equal(latestCheck([run("first", "completed", 9), run("second", "completed", 9)])?.external_id, "second");
+});
+
+test("a check left running for this PR and base is picked up again", () => {
+  assert.equal(resumableCheck(open, run("started:1:main", "in_progress", 8)), 8);
+  assert.equal(resumableCheck(open, run("started:1:main", "queued", 8)), 8);
+  assert.equal(resumableCheck(open, run("started:1:main", "completed", 8)), null);
+  assert.equal(resumableCheck(open, run("started:2:main", "in_progress", 8)), null);
+  assert.equal(resumableCheck(open, run("judged:1:main", "in_progress", 8)), null);
+  assert.equal(resumableCheck(open, null), null);
 });
 
 test("a pull_request delivery without an action is ignored", () => {
@@ -160,6 +204,22 @@ test("approve-gate labels and conversion to draft re-evaluate the same commit; o
   assert.equal(delivery("converted_to_draft")?.rerun, true);
   for (const action of ["opened", "synchronize", "reopened", "ready_for_review"])
     assert.equal(delivery(action, "approve-gate/human")?.rerun, false);
+});
+
+test("changing the base branch re-evaluates the same commit; other edits are ignored", () => {
+  const edited = (changes?: unknown) =>
+    jobFromDelivery(JSON.stringify({ ...common, action: "edited", pull_request: pullRequest(5), changes }));
+  assert.deepEqual(edited({ base: { ref: { from: "feature" }, sha: { from: "abc" } } }), {
+    owner: "o",
+    repo: "infra",
+    number: 5,
+    installationId: 7,
+    headSha: "sha5",
+    rerun: true,
+  });
+  assert.equal(edited({ title: { from: "old" } }), null);
+  assert.equal(edited({}), null);
+  assert.equal(edited(), null);
 });
 
 test("a merged PR is read with the PR its body says it reverts", () => {

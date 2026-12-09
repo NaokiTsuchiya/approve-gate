@@ -83,7 +83,7 @@ export function decide(input: {
   ruleWarnings: string[];
 }): Outcome {
   const byId = new Map(input.rules.map((rule) => [rule.id, rule]));
-  const severityOf = (finding: Finding) => byId.get(finding.rule_id)?.severity ?? "warning";
+  const severityOf = (finding: Finding) => byId.get(finding.rule_id)?.severity ?? "human";
   const withSeverity = (severity: Severity) => input.findings.filter((f) => severityOf(f) === severity);
 
   const human = withSeverity("human");

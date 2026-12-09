@@ -21,6 +21,7 @@ const emptyContext = {
   fork: false,
   labels: [],
   baseRef: "main",
+  sharedWith: [],
 } satisfies Omit<CheckContext, "files" | "changedFiles">;
 
 const file: fc.Arbitrary<ChangedFile> = fc.record(
@@ -192,7 +193,7 @@ test("decide approves only when nothing asks for a human", () => {
       fc.option(fc.string({ minLength: 1, maxLength: 5 })),
       (rules, findings, humanReason) => {
         const outcome = decide({ rules, findings, summary: "s", humanReason, ruleWarnings: [] });
-        const severityOf = (f: Finding) => rules.find((r) => r.id === f.rule_id)?.severity ?? "warning";
+        const severityOf = (f: Finding) => rules.find((r) => r.id === f.rule_id)?.severity ?? "human";
         const needsHuman = humanReason !== null || findings.some((f) => severityOf(f) === "human");
 
         assert.equal(outcome.verdict, needsHuman ? "needs_human" : "approve");

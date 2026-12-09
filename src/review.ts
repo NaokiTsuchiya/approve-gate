@@ -8,18 +8,22 @@ export const MODEL = "claude-opus-5-5";
 
 const PRICE_PER_MTOK = { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 };
 
-const ReviewSchema = z.object({
-  summary: z.string(),
-  findings: z.array(
-    z.object({
-      rule_id: z.string(),
-      path: z.string(),
-      line: z.number().int().nullable(),
-      message: z.string(),
-    }),
-  ),
-  needs_human_reason: z.string().nullable(),
-});
+function reviewSchema(rules: Rule[]) {
+  return z.object({
+    summary: z.string(),
+    findings: z.array(
+      z.object({
+        rule_id: z.enum(rules.map((rule) => rule.id)),
+        path: z.string(),
+        line: z.number().int().nullable(),
+        message: z.string(),
+      }),
+    ),
+    needs_human_reason: z.string().nullable(),
+  });
+}
+
+type ReviewSchema = ReturnType<typeof reviewSchema>;
 
 export interface PullRequestContext {
   repository: string;
@@ -34,6 +38,7 @@ export interface PullRequestContext {
   labels: string[];
   files: ChangedFile[];
   changedFiles: number;
+  sharedWith: number[];
 }
 
 export interface ReviewResult {
@@ -89,7 +94,7 @@ export function costUsd(usage: Anthropic.Usage): number {
   );
 }
 
-function parseReview(response: Anthropic.Message): z.infer<typeof ReviewSchema> | string {
+function parseReview(response: Anthropic.Message, schema: ReviewSchema): z.infer<ReviewSchema> | string {
   if (response.stop_reason !== "end_turn")
     return `モデルの応答が途中で終わった（stop_reason: ${response.stop_reason}）`;
   const text = response.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
@@ -99,7 +104,7 @@ function parseReview(response: Anthropic.Message): z.infer<typeof ReviewSchema> 
   } catch {
     return "モデルの応答が JSON として読めない";
   }
-  const parsed = ReviewSchema.safeParse(json);
+  const parsed = schema.safeParse(json);
   return parsed.success ? parsed.data : "モデルの応答が判定の形になっていない";
 }
 
@@ -109,16 +114,17 @@ export async function review(
   pr: PullRequestContext,
   effort: "low" | "medium" | "high",
 ): Promise<ReviewResult> {
+  const schema = reviewSchema(rules);
   const response = await client.messages.create({
     model: MODEL,
     max_tokens: 16000,
-    output_config: { effort, format: zodOutputFormat(ReviewSchema) },
+    output_config: { effort, format: zodOutputFormat(schema) },
     system: [{ type: "text", text: buildSystemPrompt(rules), cache_control: { type: "ephemeral" } }],
     messages: [{ role: "user", content: buildUserPrompt(pr) }],
   });
 
   const cost = costUsd(response.usage);
-  const parsed = parseReview(response);
+  const parsed = parseReview(response, schema);
   if (typeof parsed === "string") {
     return { summary: "モデルが判定を返さなかった。", findings: [], needsHumanReason: parsed, costUsd: cost };
   }
