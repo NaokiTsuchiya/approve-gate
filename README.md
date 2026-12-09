@@ -2,7 +2,7 @@
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/NaokiTsuchiya/approve-gate/badge)](https://scorecard.dev/viewer/?uri=github.com/NaokiTsuchiya/approve-gate)
 
-pull request を自動で承認してよいかを、ルールに照らして判定する GitHub App。形で決まるルールはコードで、意味を読む必要があるルールは Claude で確かめ、App 名義の check run（`approve-gate`）で結果を返す。全体像は [docs/architecture.md](docs/architecture.md)、設計の判断は `NaokiTsuchiya/infra` の ADR-0043。
+pull request を自動で承認してよいかを、ルールに照らして判定する GitHub App。形で決まるルールはコードで、意味を読む必要があるルールは Claude で確かめ、App 名義の check run（`approve-gate`）で結果を返す。全体像は [docs/architecture.md](docs/architecture.md)。
 
 ## 役割
 
