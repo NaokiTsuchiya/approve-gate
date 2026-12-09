@@ -106,7 +106,7 @@ rules:
 
 EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm run build` が作る `dist/function.zip`、ハンドラーは `handler.handler`、ランタイムは `nodejs26.x`）。
 
-このリポジトリはリリースだけを作る。Actions の `release` workflow を main で手で起動し（`version` に `v1.2.3` の形）、Environment `release` の承認を経ると、`function.zip` をビルドし、build provenance の attestation を付けて、その main のコミットにタグを打ち GitHub Release に置く。デプロイ（Lambda の定義・実行ロール・AppConfig など）はこのリポジトリの外で持ち、リリースの `function.zip` を `gh attestation verify function.zip --repo NaokiTsuchiya/approve-gate` で確かめてから使う。
+このリポジトリはリリースだけを作る。Actions の `release` workflow を main で手で起動し、Environment `release` の承認を経ると、`function.zip` をビルドし、build provenance の attestation を付けて、その main のコミットにタグを打ち GitHub Release に置く。ライブラリではないのでバージョンは semver にせず、`v<UTC の日付>.<workflow の実行番号>`（例: `v2026.12.09.7`）にする。実行番号は増える一方なので、同じ日に何度出しても重ならず、並べた順が出した順になる。デプロイ（Lambda の定義・実行ロール・AppConfig など）はこのリポジトリの外で持ち、リリースの `function.zip` を `gh attestation verify function.zip --repo NaokiTsuchiya/approve-gate` で確かめてから使う。
 
 | 環境変数 | 内容 |
 |---|---|
