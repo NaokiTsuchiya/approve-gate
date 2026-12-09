@@ -128,6 +128,7 @@ const STOPPED: GateResult = {
   costUsd: 0,
   mode: "enforce",
   rules: [],
+  cleared: [],
   judged: true,
   outcome: humanOutcome("gate を止めているので判定していない（kill switch）。人がレビューする。"),
 };
@@ -170,6 +171,7 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
       verdict: outcome.verdict,
       conclusion: outcome.conclusion,
       rules: result.rules,
+      cleared: result.cleared,
       author: pr.user.login,
       authorType: pr.user.type,
       fork: isFork(pr),

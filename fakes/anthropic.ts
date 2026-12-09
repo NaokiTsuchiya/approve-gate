@@ -2,6 +2,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 
 export interface FakeReview {
   summary: string;
+  rules?: Record<string, { violated: boolean }>;
   findings: { rule_id: string; path: string; line: number | null; message: string }[];
   needs_human_reason: string | null;
 }
@@ -47,6 +48,15 @@ function message(content: Anthropic.ContentBlock[], stopReason: Anthropic.StopRe
   };
 }
 
+function withRules(review: FakeReview, params: Anthropic.MessageCreateParams): FakeReview {
+  const schema = params.output_config?.format?.schema as
+    | { properties?: { rules?: { properties?: object } } }
+    | undefined;
+  const ids = Object.keys(schema?.properties?.rules?.properties ?? {});
+  const found = new Set((review.findings ?? []).map((finding) => finding.rule_id));
+  return { rules: Object.fromEntries(ids.map((id) => [id, { violated: found.has(id) }])), ...review };
+}
+
 export class FakeAnthropic {
   readonly requests: Anthropic.MessageCreateParams[] = [];
   private readonly queue: Scenario[] = [];
@@ -63,18 +73,19 @@ export class FakeAnthropic {
         { status: 404 },
       );
     }
-    this.requests.push((await request.json()) as Anthropic.MessageCreateParams);
+    const params = (await request.json()) as Anthropic.MessageCreateParams;
+    this.requests.push(params);
     const scenario = this.queue.shift() ?? { kind: "review", review: cleanReview };
     switch (scenario.kind) {
       case "review":
-        return Response.json(message([text(JSON.stringify(scenario.review))], "end_turn"));
+        return Response.json(message([text(JSON.stringify(withRules(scenario.review, params)))], "end_turn"));
       case "stop":
         return Response.json(message([text(scenario.text)], scenario.stopReason));
       case "content":
         return Response.json(message(scenario.content, "end_turn"));
       case "stall":
         await new Promise((resolve) => setTimeout(resolve, scenario.ms));
-        return Response.json(message([text(JSON.stringify(cleanReview))], "end_turn"));
+        return Response.json(message([text(JSON.stringify(withRules(cleanReview, params)))], "end_turn"));
       case "drop":
         return Response.error();
       case "error":

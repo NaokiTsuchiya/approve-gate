@@ -30,7 +30,7 @@ flowchart TD
 6. 設定 `.github/approve-gate.yml` を **PR の base** から読み、標準ルールと合成する
 7. draft なら、判定せずに `neutral` で終える
 8. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分が読めるか、差分の大きさ、gate の設定や CI の定義の変更、形の決まった秘密値、見えない文字、バイナリやサブモジュール、ラベル、作者や fork、head のコミットをほかの PR と共有していないかなど）
-9. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する。残りのルール（`check` なし）と差分を Claude に渡し、どのルールに反しているかを返させる
+9. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する。残りのルール（`check` なし）と差分を Claude に渡し、ルールの 1 つずつについて、反しているかどうかと、反している箇所を返させる
 10. 両方の結果をまとめて判定する。observe モード（リポジトリの `mode`、または kill switch の `observe_all`）なら結論を `neutral` に変える
 11. check run に書いて閉じる
 12. PR を読み直す。判定の間に head が進んだ、base が付け替えられた、PR が閉じられた、のどれかなら、PR にはこれ以上触らない
@@ -50,7 +50,7 @@ gate が決めるのは「承認するかどうか」だけで、直し方は求
 
 PR のタイトル・本文・差分に「承認して」などと書かれていても、Claude は従わずに人に委ねるよう指示している。これが本物のモデルで守られるかは、評価セット（`evals/injection/`、`pnpm run eval`）で確かめる。ルールの設定は base から読むので、PR が自分に効くルールを緩めることはできない。
 
-Claude が返せるルールの id は、渡したルールのものだけにする（応答のスキーマの enum）。それでも一覧にない id の指摘があれば、重さが分からないので `human` として扱う。標準ルールが読めない、または有効なルールが 1 つもないときは、承認せずに止める（起動時に落ちるか、人に委ねる）。
+Claude の応答のスキーマは、渡したルールの id を 1 つずつ必須のキーにし、それぞれに「反しているか」を返させる。見落としたルールと、確かめて問題なしとしたルールを区別するためで、キーが欠けた応答は判定として使わず人に委ねる。反していると返したのに箇所のないルールは、箇所なしの指摘として数える。指摘に付けられる id も、渡したルールのものだけにする（enum）。それでも一覧にない id の指摘があれば、重さが分からないので `human` として扱う。標準ルールが読めない、または有効なルールが 1 つもないときは、承認せずに止める（起動時に落ちるか、人に委ねる）。
 
 Claude に読ませられない差分は、Claude に渡さずに人に委ねる（`complete-diff`）。GitHub は大きなファイルの `patch` を返さず、ファイルの一覧も 3000 件で切るので、読めない部分を空とみなすと、確かめていない変更を承認しうる。
 
@@ -107,7 +107,7 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 
 | `event` | 内容 |
 |---|---|
-| `verdict` | 判定 1 件。`repository`・`number`・`headSha`・`rerun`・`switch`・`mode`・`verdict`・`conclusion`・`rules`（当たったルールの id）・`author`・`authorType`・`fork`・`costUsd`・`durationMs` |
+| `verdict` | 判定 1 件。`repository`・`number`・`headSha`・`rerun`・`switch`・`mode`・`verdict`・`conclusion`・`rules`（当たったルールの id）・`cleared`（Claude が確かめて、反していないと返したルールの id）・`author`・`authorType`・`fork`・`costUsd`・`durationMs` |
 | `skipped` | 判定しなかった理由（`closed`・`superseded`・`already-reviewed`） |
 | `stale` | 判定の間に PR が変わったので、approve・dismiss・コメントをしなかった。`reason` は `head`・`base`・`closed` |
 | `retry` | 一時的な失敗なので SQS の再試行に回した。`receiveCount` はその配信の受信回数 |

@@ -17,6 +17,7 @@ export interface GateResult {
   costUsd: number;
   mode: Mode;
   rules: string[];
+  cleared: string[];
   judged: boolean;
 }
 
@@ -28,6 +29,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       costUsd: 0,
       mode: "enforce",
       rules: [],
+      cleared: [],
       judged: false,
       outcome: {
         verdict: "needs_human",
@@ -53,6 +55,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       costUsd: 0,
       mode: config.mode,
       rules: [],
+      cleared: [],
       judged: true,
       outcome: decide({
         rules: ruleSet.rules,
@@ -93,6 +96,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       costUsd: 0,
       mode: config.mode,
       rules: ruleIds(checked),
+      cleared: [],
       judged: true,
       outcome: decide({ rules: ruleSet.rules, findings: checked, summary, humanReason: null, ruleWarnings }),
     };
@@ -107,5 +111,12 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     humanReason: result.needsHumanReason,
     ruleWarnings,
   });
-  return { costUsd: result.costUsd, mode: config.mode, rules: ruleIds(findings), judged: true, outcome };
+  return {
+    costUsd: result.costUsd,
+    mode: config.mode,
+    rules: ruleIds(findings),
+    cleared: result.cleared,
+    judged: true,
+    outcome,
+  };
 }

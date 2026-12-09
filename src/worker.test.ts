@@ -113,7 +113,9 @@ function setup(options: FakeOptions = {}) {
       deadlines.push(deadline);
       reviewed.push(context.repository);
       shared.push(context.sharedWith);
-      return options.review ? options.review() : { summary: "ok", findings: [], needsHumanReason: null, costUsd: 0.2 };
+      return options.review
+        ? options.review()
+        : { summary: "ok", findings: [], needsHumanReason: null, cleared: ["s"], costUsd: 0.2 };
     },
     standardRules: () => [{ id: "s", title: "S", severity: "human", locked: false, body: "", source: "standard" }],
     gateSwitch: options.gateSwitch ?? (async () => "on"),
@@ -161,6 +163,7 @@ test("findings are reported on the check run and as a comment", async () => {
       summary: "bad",
       findings: [{ rule_id: "s", path: "a.ts", line: 1, message: "m" }],
       needsHumanReason: null,
+      cleared: [],
       costUsd: 0.2,
     }),
   });
@@ -275,7 +278,7 @@ test("a failing review closes the check run as needing a human instead of retryi
 test("a failing comment does not fail the job", async () => {
   const { deps, logs } = setup({
     failComments: true,
-    review: async () => ({ summary: "", findings: [], needsHumanReason: "unclear", costUsd: 0 }),
+    review: async () => ({ summary: "", findings: [], needsHumanReason: "unclear", cleared: [], costUsd: 0 }),
   });
   assert.ok("verdict" in (await processJob(job, deps)));
   assert.match(String(logs.find((l) => l.event === "comment-error")?.error), /comments down/);
@@ -315,7 +318,7 @@ test("observe mode records the verdict on a neutral check run without approving 
 
   const human = setup({
     config: "mode: observe\n",
-    review: async () => ({ summary: "", findings: [], needsHumanReason: "unclear", costUsd: 0 }),
+    review: async () => ({ summary: "", findings: [], needsHumanReason: "unclear", cleared: [], costUsd: 0 }),
   });
   assert.deepEqual(await processJob(job, human.deps), { verdict: "needs_human", costUsd: 0 });
   assert.equal(human.finished[0]?.conclusion, "neutral");
@@ -338,6 +341,7 @@ test("each verdict is logged as one structured entry", async () => {
       verdict: "approve",
       conclusion: "success",
       rules: [],
+      cleared: ["s"],
       author: "bot[bot]",
       authorType: "Bot",
       fork: false,
@@ -351,6 +355,7 @@ test("each verdict is logged as one structured entry", async () => {
       summary: "",
       findings: [{ rule_id: "s", path: "a.ts", line: 1, message: "m" }],
       needsHumanReason: null,
+      cleared: [],
       costUsd: 0.1,
     }),
   });
@@ -376,6 +381,7 @@ test("the kill switch stops the gate without calling the model", async () => {
   assert.equal(off.comments.length, 1);
   assert.equal(off.logs[0]?.switch, "off");
   assert.deepEqual(off.logs[0]?.rules, []);
+  assert.deepEqual(off.logs[0]?.cleared, []);
   assert.equal(off.logs[0]?.mode, "enforce");
 });
 
@@ -410,7 +416,7 @@ test("skips are logged with their reason", async () => {
 test("a verdict other than approve dismisses the gate's earlier approvals", async () => {
   const { deps, events, dismissals, logs } = setup({
     approvals: [31, 32],
-    review: async () => ({ summary: "", findings: [], needsHumanReason: "unclear", costUsd: 0 }),
+    review: async () => ({ summary: "", findings: [], needsHumanReason: "unclear", cleared: [], costUsd: 0 }),
   });
   await processJob({ ...job, rerun: true }, deps);
   assert.deepEqual(events, ["start", "finish", "dismiss"]);
@@ -424,7 +430,9 @@ test("a verdict other than approve dismisses the gate's earlier approvals", asyn
 });
 
 test("nothing is logged when there was no approval to dismiss, and an approval dismisses nothing", async () => {
-  const human = setup({ review: async () => ({ summary: "", findings: [], needsHumanReason: "x", costUsd: 0 }) });
+  const human = setup({
+    review: async () => ({ summary: "", findings: [], needsHumanReason: "x", cleared: [], costUsd: 0 }),
+  });
   await processJob(job, human.deps);
   assert.ok(!human.logs.some((l) => l.event === "dismissed"));
   const clean = setup({ approvals: [1] });
@@ -435,7 +443,7 @@ test("nothing is logged when there was no approval to dismiss, and an approval d
 test("a failed dismissal is logged and does not change the check run", async () => {
   const { deps, finished, logs } = setup({
     failDismiss: true,
-    review: async () => ({ summary: "", findings: [], needsHumanReason: "x", costUsd: 0 }),
+    review: async () => ({ summary: "", findings: [], needsHumanReason: "x", cleared: [], costUsd: 0 }),
   });
   assert.deepEqual(await processJob(job, deps), { verdict: "needs_human", costUsd: 0 });
   assert.equal(finished[0]?.conclusion, "action_required");
@@ -481,7 +489,7 @@ test("a thrown value that is not an Error is still reported", async () => {
   assert.match(finished[0]?.summary ?? "", /gate がエラーで止まった: plain/);
 });
 
-const unclear = async () => ({ summary: "", findings: [], needsHumanReason: "unclear", costUsd: 0 });
+const unclear = async () => ({ summary: "", findings: [], needsHumanReason: "unclear", cleared: [], costUsd: 0 });
 
 test("a PR that moved while it was judged gets its check run closed and nothing else", async () => {
   for (const [later, reason] of [

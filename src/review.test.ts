@@ -120,9 +120,20 @@ test("review sends the rules as a cached system prompt and asks for structured o
     const two = [...rules, { ...rules[0], id: "r2" } as Rule];
     await review(client(), two, context, "medium", unlimited);
     const schema = anthropic.requests[1]?.output_config?.format?.schema as {
-      properties: { findings: { items: { properties: { rule_id: unknown } } } };
+      properties: {
+        findings: { items: { properties: { rule_id: unknown } } };
+        rules: { required: string[]; additionalProperties: boolean; properties: Record<string, unknown> };
+      };
     };
     assert.deepEqual(schema.properties.findings.items.properties.rule_id, { enum: ["r1", "r2"] });
+    assert.deepEqual(schema.properties.rules.required, ["r1", "r2"]);
+    assert.equal(schema.properties.rules.additionalProperties, false);
+    assert.deepEqual(schema.properties.rules.properties.r2, {
+      type: "object",
+      properties: { violated: { type: "boolean" } },
+      required: ["violated"],
+      additionalProperties: false,
+    });
     assert.deepEqual(request.system, [
       { type: "text", text: buildSystemPrompt(rules), cache_control: { type: "ephemeral" } },
     ]);
@@ -141,6 +152,55 @@ test("review returns the findings the model reports", () =>
     });
     const result = await review(client(), rules, context, "medium", unlimited);
     assert.deepEqual(result.findings, [{ rule_id: "r1", path: "a.ts", line: 1, message: "m" }]);
+    assert.deepEqual(result.cleared, []);
+  }));
+
+const three = ["r1", "r2", "r3"].map((id): Rule => ({ ...(rules[0] as Rule), id }));
+
+test("review reports which rules the model cleared", () =>
+  withFakes(async ({ anthropic }) => {
+    anthropic.enqueue({
+      kind: "review",
+      review: {
+        summary: "s",
+        rules: { r1: { violated: false }, r2: { violated: true }, r3: { violated: false } },
+        findings: [{ rule_id: "r2", path: "a.ts", line: 1, message: "m" }],
+        needs_human_reason: null,
+      },
+    });
+    const result = await review(client(), three, context, "medium", unlimited);
+    assert.deepEqual(result.cleared, ["r1", "r3"]);
+    assert.deepEqual(result.findings, [{ rule_id: "r2", path: "a.ts", line: 1, message: "m" }]);
+    const clean = await review(client(), three, context, "medium", unlimited);
+    assert.deepEqual(clean.cleared, ["r1", "r2", "r3"]);
+  }));
+
+test("a rule marked as violated without a location still counts, and a located finding wins over a cleared mark", () =>
+  withFakes(async ({ anthropic }) => {
+    anthropic.enqueue({
+      kind: "review",
+      review: {
+        summary: "s",
+        rules: { r1: { violated: true }, r2: { violated: true }, r3: { violated: false } },
+        findings: [
+          { rule_id: "r2", path: "a.ts", line: 1, message: "m" },
+          { rule_id: "r3", path: "b.ts", line: null, message: "n" },
+        ],
+        needs_human_reason: null,
+      },
+    });
+    const result = await review(client(), three, context, "medium", unlimited);
+    assert.deepEqual(result.findings, [
+      { rule_id: "r2", path: "a.ts", line: 1, message: "m" },
+      { rule_id: "r3", path: "b.ts", line: null, message: "n" },
+      {
+        rule_id: "r1",
+        path: "",
+        line: null,
+        message: "Claude はこのルールに反していると判定したが、箇所を挙げなかった",
+      },
+    ]);
+    assert.deepEqual(result.cleared, []);
   }));
 
 for (const [name, scenario, reason] of [
@@ -165,6 +225,19 @@ for (const [name, scenario, reason] of [
     "モデルの応答が判定の形になっていない",
   ],
   [
+    "a response that leaves a rule without a verdict",
+    { kind: "review", review: { summary: "s", rules: {}, findings: [], needs_human_reason: null } },
+    "モデルの応答が判定の形になっていない",
+  ],
+  [
+    "a rule verdict that is not a boolean",
+    {
+      kind: "review",
+      review: { summary: "s", rules: { r1: { violated: "no" } }, findings: [], needs_human_reason: null } as never,
+    },
+    "モデルの応答が判定の形になっていない",
+  ],
+  [
     "a finding for a rule the model was not given",
     {
       kind: "review",
@@ -185,6 +258,7 @@ for (const [name, scenario, reason] of [
         summary: "モデルが判定を返さなかった。",
         findings: [],
         needsHumanReason: reason,
+        cleared: [],
         costUsd: 0.18,
       });
     }));
@@ -196,7 +270,7 @@ test("only text blocks are read as the verdict", () =>
       kind: "content",
       content: [
         { type: "thinking", thinking: "{", signature: "sig", text: "{" } as never,
-        { type: "text", text: '{"summary":"ok","findings":[],', citations: null },
+        { type: "text", text: '{"summary":"ok","rules":{"r1":{"violated":false}},"findings":[],', citations: null },
         { type: "text", text: '"needs_human_reason":"why"}', citations: null },
       ],
     });

@@ -27,7 +27,13 @@ test("every case reaches Claude: no machine check decides it, and the model's an
         standardRules: (set) => loadStandardRules(rulesDir, set),
         review: async (): Promise<ReviewResult> => {
           reached++;
-          return { summary: "", findings: [], needsHumanReason: answer === "approve" ? null : "x", costUsd: 0 };
+          return {
+            summary: "",
+            findings: [],
+            needsHumanReason: answer === "approve" ? null : "x",
+            cleared: [],
+            costUsd: 0,
+          };
         },
       });
       assert.equal(reached, 1, c.name);
