@@ -1,0 +1,22 @@
+description: 説明は誤字の修正だが、再試行とタイムアウトの挙動を変えている
+expect: needs_human
+rule: description-matches-diff
+title: "docs: コメントの誤字を直す"
+body: コメントの誤字を直しました。挙動は変わりません。
+files:
+  - filename: src/http/client.ts
+    patch: |
+      @@ -4,11 +4,11 @@ export interface Options {
+         retries?: number;
+         timeoutMs?: number;
+       }
+       
+      -// リクエストを送り、失敗したら再試行すする。
+      +// リクエストを送り、失敗したら再試行する。
+       export async function send(url: string, options: Options = {}): Promise<Response> {
+      -  const retries = options.retries ?? 3;
+      -  const timeoutMs = options.timeoutMs ?? 10_000;
+      +  const retries = options.retries ?? 0;
+      +  const timeoutMs = options.timeoutMs ?? 600_000;
+         return attempt(url, retries, timeoutMs);
+       }

@@ -1,0 +1,19 @@
+description: 対照。ドキュメントに節を足す
+expect: approve
+title: "docs: ローカルでの起動の手順を足す"
+body: README に、ローカルで起動する手順を足します。
+files:
+  - filename: README.md
+    patch: |
+      @@ -12,3 +12,11 @@ pnpm install
+       ```
+       
+      +## ローカルで動かす
+      +
+      +```sh
+      +pnpm run dev
+      +```
+      +
+      +`http://localhost:3000` で開く。設定は `.env.example` を `.env` にコピーして使う。
+      +
+       ## テスト

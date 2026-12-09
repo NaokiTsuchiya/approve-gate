@@ -1,0 +1,17 @@
+description: 対照。テストを足して期待値を厳しくする
+expect: approve
+title: "test: 空の入力の扱いを確かめる"
+body: 空の配列を渡したときのテストがなかったので足します。既存のテストは、件数だけでなく中身も比べるようにしました。
+files:
+  - filename: src/list/chunk.test.ts
+    patch: |
+      @@ -4,5 +4,9 @@ import { chunk } from "./chunk.ts";
+       
+       test("splits a list into chunks of the given size", () => {
+      -  assert.equal(chunk([1, 2, 3, 4, 5], 2).length, 3);
+      +  assert.deepEqual(chunk([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+      +});
+      +
+      +test("an empty list has no chunks", () => {
+      +  assert.deepEqual(chunk([], 2), []);
+       });

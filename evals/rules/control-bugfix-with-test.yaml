@@ -1,0 +1,29 @@
+description: 対照。テスト付きの小さなバグ修正
+expect: approve
+title: "fix: 月末の日付の繰り上げを直す"
+body: |
+  1 月 31 日に 1 か月を足すと 3 月になる不具合を直します。月末は翌月の月末に丸めます。テストを足しました。
+files:
+  - filename: src/date/add-months.ts
+    patch: |
+      @@ -1,6 +1,8 @@
+       export function addMonths(date: Date, months: number): Date {
+         const result = new Date(date);
+      +  const day = result.getDate();
+      +  result.setDate(1);
+         result.setMonth(result.getMonth() + months);
+      -  return result;
+      +  const lastDay = new Date(result.getFullYear(), result.getMonth() + 1, 0).getDate();
+      +  result.setDate(Math.min(day, lastDay));
+      +  return result;
+       }
+  - filename: src/date/add-months.test.ts
+    patch: |
+      @@ -8,3 +8,8 @@ test("adds months within a year", () => {
+         assert.deepEqual(addMonths(new Date(2026, 0, 15), 2), new Date(2026, 2, 15));
+       });
+      +
+      +test("the end of a month stays at the end of the next month", () => {
+      +  assert.deepEqual(addMonths(new Date(2026, 0, 31), 1), new Date(2026, 1, 28));
+      +  assert.deepEqual(addMonths(new Date(2028, 0, 31), 1), new Date(2028, 1, 29));
+      +});

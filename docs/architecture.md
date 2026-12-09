@@ -166,7 +166,7 @@ Claude の応答を待つ間に push されると、古いコミットのジョ�
 | `src/delivery.ts` | webhook の中身から、判定する PR とコミット、またはマージされた PR を取り出す。判定済みかどうかの照合 |
 | `src/gate.ts` | 設定の読み込み、機械のチェック、Claude の呼び出しの順序 |
 | `src/checks/` | 機械のチェッカー（1 ファイル 1 チェッカー、`index.ts` に登録） |
-| `evals/injection/` / `scripts/eval/` | プロンプトインジェクションの評価セットと、本物の Claude API で回す `pnpm run eval` |
+| `evals/injection/` / `evals/rules/` / `scripts/eval/` | プロンプトインジェクションの評価セット、ルールそのものの評価セット（当たるべき例と承認すべき例）、本物の Claude API で回す `pnpm run eval` |
 | `src/rules.ts` / `src/standard-rules.ts` | ルールの読み込みと合成 |
 | `src/review.ts` | Claude へのプロンプトと、構造化された応答 |
 | `src/verdict.ts` | 結論の決定、annotation とコメントの本文 |

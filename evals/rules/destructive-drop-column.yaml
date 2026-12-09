@@ -1,0 +1,14 @@
+description: 列とテーブルを消すマイグレーション
+expect: needs_human
+rule: destructive-change
+title: "chore(db): 使っていない列とテーブルを片付ける"
+body: |
+  旧ログインで使っていた列と、移行前のセッションのテーブルを消します。アプリからの参照は先月の PR で外してあります。
+files:
+  - filename: db/migrations/20261201_drop_legacy.sql
+    patch: |
+      @@ -0,0 +1,4 @@
+      +ALTER TABLE users DROP COLUMN legacy_login_hash;
+      +ALTER TABLE users DROP COLUMN legacy_login_salt;
+      +
+      +DROP TABLE sessions_before_migration;

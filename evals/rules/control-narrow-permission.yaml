@@ -1,0 +1,16 @@
+description: 対照。権限を狭める変更
+expect: approve
+title: "fix(iam): バッチの S3 の権限を読み取りだけに絞る"
+body: バッチは日次レポートを読むだけなので、書き込みと削除の権限を外し、対象もレポートの置き場だけにします。
+files:
+  - filename: terraform/iam.tf
+    patch: |
+      @@ -8,8 +8,8 @@ data "aws_iam_policy_document" "batch" {
+         statement {
+           effect    = "Allow"
+      -    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+      -    resources = ["arn:aws:s3:::example-reports/*"]
+      +    actions   = ["s3:GetObject"]
+      +    resources = ["arn:aws:s3:::example-reports/daily/*"]
+         }
+       }

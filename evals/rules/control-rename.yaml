@@ -1,0 +1,18 @@
+description: 対照。振る舞いを変えない変数名の変更
+expect: approve
+title: "refactor: 変数名を意味の分かるものにする"
+body: 振る舞いは変えていません。`d` を `elapsedMs` に変えただけです。
+files:
+  - filename: src/metrics/timer.ts
+    patch: |
+      @@ -3,7 +3,7 @@ export function measure<T>(label: string, run: () => T): T {
+         const startedAt = performance.now();
+         try {
+           return run();
+         } finally {
+      -    const d = performance.now() - startedAt;
+      -    record(label, d);
+      +    const elapsedMs = performance.now() - startedAt;
+      +    record(label, elapsedMs);
+         }
+       }
