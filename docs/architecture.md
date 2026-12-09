@@ -2,8 +2,6 @@
 
 approve-gate は、pull request を自動で承認してよいかを、リポジトリのルールに照らして判定する GitHub App。形で決まるルールはコードで確かめ、意味を読む必要があるルールだけを Claude に判定させる。判定は App 名義の check run（`approve-gate`）として PR に付く。required check にすれば、マージを止めるゲートになる。
 
-設計の判断と、ほかの選択肢を採らなかった理由は `NaokiTsuchiya/infra` の ADR-0043 にある。
-
 ## 流れ
 
 ```mermaid
