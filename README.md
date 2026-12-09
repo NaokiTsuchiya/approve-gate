@@ -104,7 +104,9 @@ rules:
 
 ## 実行環境
 
-EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm run build` が作る `dist/function.zip`、ハンドラーは `handler.handler`）。
+EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm run build` が作る `dist/function.zip`、ハンドラーは `handler.handler`、ランタイムは `nodejs26.x`）。
+
+このリポジトリはリリースだけを作る。`v*` のタグを push すると、`release` workflow が `function.zip` をビルドし、build provenance の attestation を付けて GitHub Release に置く。デプロイ（Lambda の定義・実行ロール・AppConfig など）はこのリポジトリの外で持ち、リリースの `function.zip` を `gh attestation verify function.zip --repo NaokiTsuchiya/approve-gate` で確かめてから使う。
 
 | 環境変数 | 内容 |
 |---|---|
@@ -144,7 +146,7 @@ gate はフラグを [OpenFeature](https://openfeature.dev/) の client（`@open
 用意するもの:
 
 - インフラ（`NaokiTsuchiya/infra`）: AppConfig のアプリケーション・環境・`AWS.AppConfig.FeatureFlags` の構成プロファイル（ホストされた構成）。フラグの値はコンソールで切り替えるので、Terraform は構成のバージョンを持たない（最初の版だけ作るか、手で作る）。Lambda の実行ロールに `appconfig:StartConfigurationSession` と `appconfig:GetLatestConfiguration`（そのプロファイルの ARN だけ）
-- Lambda の定義（lambroll）: AppConfig Agent Lambda extension の layer（リージョンとアーキテクチャごとの ARN）と、環境変数 `APPCONFIG_*`・`AWS_APPCONFIG_EXTENSION_POLL_INTERVAL_SECONDS=15`・`AWS_APPCONFIG_EXTENSION_PREFETCH_LIST=/applications/<app>/environments/<env>/configurations/<profile>`
+- Lambda の定義: AppConfig Agent Lambda extension の layer（AWS の公開パラメーター `/aws/service/aws-appconfig/lambda-extension/arm64/latest` で最新の ARN が読める）と、環境変数 `APPCONFIG_*`・`AWS_APPCONFIG_EXTENSION_POLL_INTERVAL_SECONDS=15`・`AWS_APPCONFIG_EXTENSION_PREFETCH_LIST=/applications/<app>/environments/<env>/configurations/<profile>`
 
 gate そのものが壊れたときや、費用が暴走したときは、SQS → Lambda のイベントソースマッピングを無効にして止める。この方法はコードに頼らない。check run が付かないので、required にしていれば PR は Pending で止まる。配信は SQS に残り、有効に戻すと処理される（古いコミットのものはスキップする）。
 
