@@ -1,8 +1,8 @@
 import { runChecks } from "./checks/index.ts";
-import type { PullRequest } from "./github.ts";
+import { isFork, type PullRequest } from "./github.ts";
 import type { PullRequestContext, ReviewResult } from "./review.ts";
-import { mergeRules, parseRepoConfig, type Rule } from "./rules.ts";
-import { type ChangedFile, decide, GATE_CONFIG_PATH, type Outcome } from "./verdict.ts";
+import { type Mode, mergeRules, parseRepoConfig, type Rule } from "./rules.ts";
+import { type ChangedFile, decide, type Finding, GATE_CONFIG_PATH, type Outcome } from "./verdict.ts";
 
 export interface GateDeps {
   files(): Promise<ChangedFile[]>;
@@ -14,12 +14,18 @@ export interface GateDeps {
 export interface GateResult {
   outcome: Outcome;
   costUsd: number;
+  mode: Mode;
+  rules: string[];
 }
+
+const ruleIds = (findings: Finding[]) => [...new Set(findings.map((f) => f.rule_id))];
 
 export async function runGate(repository: string, pr: PullRequest, deps: GateDeps): Promise<GateResult> {
   if (pr.draft) {
     return {
       costUsd: 0,
+      mode: "enforce",
+      rules: [],
       outcome: {
         verdict: "needs_human",
         conclusion: "neutral",
@@ -46,8 +52,13 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     title: pr.title,
     body: pr.body ?? "",
     author: pr.user.login,
+    authorType: pr.user.type,
+    headRef: pr.head.ref,
+    fork: isFork(pr),
+    labels: pr.labels.map((label) => label.name),
     baseRef: pr.base.ref,
     files: await deps.files(),
+    changedFiles: pr.changed_files,
   };
 
   const checked = runChecks(ruleSet.rules, context);
@@ -60,17 +71,20 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       : "機械のチェックだけで判定した。";
     return {
       costUsd: 0,
+      mode: config.mode,
+      rules: ruleIds(checked),
       outcome: decide({ rules: ruleSet.rules, findings: checked, summary, humanReason: null, ruleWarnings }),
     };
   }
 
   const result = await deps.review(modelRules, context);
+  const findings = [...checked, ...result.findings.map((f) => ({ ...f, source: "model" as const }))];
   const outcome = decide({
     rules: ruleSet.rules,
-    findings: [...checked, ...result.findings.map((f) => ({ ...f, source: "model" as const }))],
+    findings,
     summary: result.summary,
     humanReason: result.needsHumanReason,
     ruleWarnings,
   });
-  return { costUsd: result.costUsd, outcome };
+  return { costUsd: result.costUsd, mode: config.mode, rules: ruleIds(findings), outcome };
 }

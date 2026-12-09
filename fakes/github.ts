@@ -9,9 +9,11 @@ export interface FakePullRequest {
   body: PullRequestSchema["body"];
   draft: NonNullable<PullRequestSchema["draft"]>;
   state: PullRequestSchema["state"];
-  user: Pick<Schemas["simple-user"], "login">;
-  head: Pick<PullRequestSchema["head"], "sha" | "ref">;
-  base: Pick<PullRequestSchema["base"], "sha" | "ref">;
+  user: Pick<Schemas["simple-user"], "login" | "type">;
+  head: Pick<PullRequestSchema["head"], "sha" | "ref"> & { repo: Pick<Schemas["repository"], "full_name"> | null };
+  base: Pick<PullRequestSchema["base"], "sha" | "ref"> & { repo: Pick<Schemas["repository"], "full_name"> };
+  labels: Pick<PullRequestSchema["labels"][number], "name">[];
+  changed_files: PullRequestSchema["changed_files"];
 }
 
 export type FakeFile = Pick<
@@ -34,9 +36,13 @@ export interface FakeCheckRun {
 }
 
 export interface FakeReview {
+  id: number;
   commit_id: string;
   event: string;
   body: string;
+  state: "APPROVED" | "COMMENTED" | "CHANGES_REQUESTED" | "DISMISSED";
+  user: { login: string; type: string } | null;
+  dismissal?: string;
 }
 
 export interface FakeComment {
@@ -123,6 +129,14 @@ export class FakeGitHub {
 
   comments(owner: string, name: string, number: number): FakeComment[] {
     return this.repo(owner, name).comments.get(number) ?? [];
+  }
+
+  addReview(owner: string, name: string, number: number, review: Omit<FakeReview, "id">): FakeReview {
+    const created = { id: this.nextId++, ...review };
+    const list = this.repo(owner, name).reviews.get(number) ?? [];
+    list.push(created);
+    this.repo(owner, name).reviews.set(number, list);
+    return created;
   }
 
   reviews(owner: string, name: string, number: number): FakeReview[] {
@@ -267,11 +281,34 @@ export class FakeGitHub {
     {
       method: "POST",
       pattern: /^\/pulls\/(\d+)\/reviews$/,
+      handle: (m, { owner, name, body }) => {
+        const input = body as { commit_id: string; event: string; body: string };
+        const review = this.addReview(owner, name, Number(m[1]), {
+          ...input,
+          state: input.event === "APPROVE" ? "APPROVED" : "COMMENTED",
+          user: { login: "approve-gate[bot]", type: "Bot" },
+        });
+        return json(review);
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/pulls\/(\d+)\/reviews$/,
+      handle: (m, { repo, url }) => json(this.page(repo.reviews.get(Number(m[1])) ?? [], url)),
+    },
+    {
+      method: "PUT",
+      pattern: /^\/pulls\/(\d+)\/reviews\/(\d+)\/dismissals$/,
       handle: (m, { repo, body }) => {
-        const list = repo.reviews.get(Number(m[1])) ?? [];
-        list.push(body as FakeReview);
-        repo.reviews.set(Number(m[1]), list);
-        return json({ id: this.nextId++, state: "APPROVED" });
+        const review = repo.reviews.get(Number(m[1]))?.find((r) => r.id === Number((m as unknown as string[])[2]));
+        if (!review) return notFound();
+        const input = body as { message?: unknown; event?: unknown };
+        if (typeof input?.message !== "string" || input.event !== "DISMISS") return json({ message: "bad" }, 422);
+        if (review.state !== "APPROVED" && review.state !== "CHANGES_REQUESTED")
+          return json({ message: "Can not dismiss a commented pull request review" }, 422);
+        review.state = "DISMISSED";
+        review.dismissal = input.message;
+        return json(review);
       },
     },
     {

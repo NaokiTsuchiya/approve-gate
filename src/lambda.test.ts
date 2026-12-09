@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { GetParameterCommand } from "@aws-sdk/client-ssm";
-import { GHES_API_URL, withFakes } from "../fakes/msw.ts";
+import { APPCONFIG_AGENT_URL, GHES_API_URL, withFakes } from "../fakes/msw.ts";
 import { createHandler, type ParameterStore } from "./lambda.ts";
 
 const { privateKey } = generateKeyPairSync("rsa", {
@@ -13,6 +13,13 @@ const { privateKey } = generateKeyPairSync("rsa", {
   privateKeyEncoding: { type: "pkcs8", format: "pem" },
   publicKeyEncoding: { type: "spki", format: "pem" },
 });
+
+const appConfigEnv = {
+  APPCONFIG_AGENT_URL: APPCONFIG_AGENT_URL,
+  APPCONFIG_APPLICATION: "approve-gate",
+  APPCONFIG_ENVIRONMENT: "prod",
+  APPCONFIG_PROFILE: "flags",
+};
 
 const env = {
   GITHUB_APP_ID: "42",
@@ -55,9 +62,11 @@ function addPullRequest(github: import("../fakes/github.ts").FakeGitHub) {
       body: null,
       draft: false,
       state: "open",
-      user: { login: "a" },
-      head: { sha: "head", ref: "feature" },
-      base: { sha: "base", ref: "main" },
+      user: { login: "a", type: "User" },
+      head: { sha: "head", ref: "feature", repo: { full_name: "o/r" } },
+      base: { sha: "base", ref: "main", repo: { full_name: "o/r" } },
+      labels: [],
+      changed_files: 1,
     },
     [{ filename: "README.md", status: "modified", additions: 1, deletions: 0, changes: 1, patch: "@@ -0,0 +1 @@\n+x" }],
   );
@@ -80,7 +89,7 @@ test("the handler wires SSM secrets, the GitHub App token and Claude into the wo
     assert.equal(github.checkRuns[0]?.conclusion, "success");
     assert.equal(anthropic.requests[0]?.output_config?.effort, "high");
     assert.deepEqual(
-      logs.map((l) => l.verdict ?? l.skipped),
+      logs.map((l) => l.verdict ?? l.reason),
       ["approve", "already-reviewed"],
     );
   }));
@@ -163,3 +172,68 @@ test("every effort level is accepted, and environment errors are listed together
   );
   assert.throws(() => createHandler({ ...env, RULES_DIR: "" }, ssm), /RULES_DIR/);
 });
+
+test("the kill switch is read from AppConfig on every job when configured", () =>
+  withFakes(async ({ github, anthropic, appConfig }) => {
+    addPullRequest(github);
+    const { ssm, asked } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const logs: Record<string, unknown>[] = [];
+    const handler = createHandler({ ...env, ...appConfigEnv }, ssm, (entry) => logs.push(entry));
+    appConfig.set("approve-gate", "prod", "flags", { stop_gate: { enabled: true } });
+    await handler({ Records: [delivery("m1")] });
+    assert.equal(github.checkRuns[0]?.conclusion, "action_required");
+    assert.equal(anthropic.requests.length, 0);
+    appConfig.set("approve-gate", "prod", "flags", { stop_gate: { enabled: false } });
+    github.checkRuns.length = 0;
+    await handler({ Records: [delivery("m2")] });
+    assert.equal(github.checkRuns[0]?.conclusion, "success");
+    assert.deepEqual(
+      logs.filter((l) => l.event === "verdict").map((l) => l.switch),
+      ["off", "on"],
+    );
+    assert.equal(appConfig.requests.length, 3);
+    assert.ok(!asked.some((name) => name.includes("switch")));
+  }));
+
+test("an unreadable flag configuration hands the PR to a human", () =>
+  withFakes(async ({ github, anthropic }) => {
+    addPullRequest(github);
+    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const logs: Record<string, unknown>[] = [];
+    await createHandler({ ...env, ...appConfigEnv }, ssm, (entry) => logs.push(entry))({ Records: [delivery("m1")] });
+    assert.equal(github.checkRuns[0]?.conclusion, "action_required");
+    assert.equal(anthropic.requests.length, 0);
+    assert.match(String(logs[0]?.error), /feature flag stop_gate を読めない: AppConfig を読めない: 404/);
+  }));
+
+test("without AppConfig the gate is on, and the AppConfig names go together", () =>
+  withFakes(async ({ github, appConfig }) => {
+    addPullRequest(github);
+    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const logs: Record<string, unknown>[] = [];
+    await createHandler(env, ssm, (entry) => logs.push(entry))({ Records: [delivery("m1")] });
+    assert.equal(logs[0]?.switch, "on");
+    assert.deepEqual(appConfig.requests, []);
+    for (const missing of ["APPCONFIG_APPLICATION", "APPCONFIG_ENVIRONMENT", "APPCONFIG_PROFILE"]) {
+      const partial: Record<string, string> = { ...env, ...appConfigEnv };
+      delete partial[missing];
+      assert.throws(() => createHandler(partial, ssm), /3 つともそろえるか、どれも書かない/, missing);
+    }
+    assert.throws(() => createHandler({ ...env, APPCONFIG_APPLICATION: "" }, ssm), /APPCONFIG_APPLICATION/);
+    assert.throws(
+      () => createHandler({ ...env, ...appConfigEnv, APPCONFIG_AGENT_URL: "nope" }, ssm),
+      /APPCONFIG_AGENT_URL/,
+    );
+  }));
+
+test("the agent URL defaults to the extension's local port", () =>
+  withFakes(async ({ github, appConfig }) => {
+    addPullRequest(github);
+    appConfig.set("a", "e", "p", { observe_all: { enabled: true } });
+    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const logs: Record<string, unknown>[] = [];
+    const local = { ...env, APPCONFIG_APPLICATION: "a", APPCONFIG_ENVIRONMENT: "e", APPCONFIG_PROFILE: "p" };
+    await createHandler(local, ssm, (entry) => logs.push(entry))({ Records: [delivery("m1")] });
+    assert.equal(appConfig.local, true);
+    assert.equal(logs.find((l) => l.event === "verdict")?.switch, "observe");
+  }));

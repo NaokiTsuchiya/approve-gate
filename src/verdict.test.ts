@@ -9,6 +9,7 @@ import {
   type Finding,
   GATE_CONFIG_PATH,
   humanOutcome,
+  observed,
   shouldComment,
 } from "./verdict.ts";
 
@@ -151,4 +152,16 @@ test("the comment is the marker, the verdict, the commit and the summary", () =>
     commentBody(humanOutcome("理由"), "abc"),
     "<!-- approve-gate -->\n## approve-gate: 人に委ねる\n\n対象のコミット: abc\n\n理由",
   );
+});
+
+test("observed keeps the verdict and findings but concludes neutral and says why", () => {
+  const outcome = humanOutcome("理由");
+  assert.deepEqual(observed({ ...outcome, annotations: [] }), {
+    verdict: "needs_human",
+    conclusion: "neutral",
+    title: "observe: 人に委ねる",
+    summary:
+      "observe モードなので、人に委ねるの判定を記録しただけで、承認も人への引き渡しもしていない（`.github/approve-gate.yml` の `mode`）。\n\n理由",
+    annotations: [],
+  });
 });

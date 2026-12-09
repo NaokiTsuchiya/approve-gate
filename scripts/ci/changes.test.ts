@@ -39,6 +39,9 @@ test("docs, unit tests, the lint config and mutation settings do not run the e2e
       "src/review.test.ts.snapshot",
       "stryker.config.json",
       "biome.json",
+      "evals/injection/control-typo.yaml",
+      "scripts/eval/run.ts",
+      "scripts/eval/cases.test.ts",
       "scripts/ci/report.ts",
       "scripts/ci/report.test.ts",
       "scripts/ci/summarize.ts",
@@ -123,6 +126,8 @@ const graph = new Map<string, Imports>([
   ["scripts/ci/changes.ts", []],
   ["scripts/ci/changes.test.ts", ["scripts/ci/changes.ts"]],
   ["scripts/ci/select-jobs.ts", ["scripts/ci/changes.ts"]],
+  ["scripts/eval/cases.ts", ["src/z.ts"]],
+  ["scripts/eval/cases.test.ts", ["scripts/eval/cases.ts", "src/a.ts"]],
   ["scripts/ci/report.ts", []],
   ["scripts/ci/report.test.ts", ["scripts/ci/report.ts"]],
   ["scripts/ci/summarize.ts", ["scripts/ci/report.ts"]],
@@ -144,6 +149,8 @@ test("changes that cannot change a mutant's fate run no mutation testing", () =>
         "biome.json",
         ".github/workflows/audit.yml",
         "renovate.json",
+        "evals/injection/control-typo.yaml",
+        "scripts/eval/run.ts",
         "scripts/ci/summarize.ts",
         "scripts/ci/comment.ts",
       ],
@@ -170,6 +177,8 @@ test("a changed test mutates the code it reaches through imports", () => {
   assert.deepEqual(mutationTargets(["scripts/ci/changes.test.ts"], graph), ["scripts/ci/changes.ts"]);
   assert.deepEqual(mutationTargets(["scripts/ci/report.test.ts"], graph), ["scripts/ci/report.ts"]);
   assert.deepEqual(mutationTargets(["src/z.snapshot.test.ts"], graph), ["src/c.ts"]);
+  assert.deepEqual(mutationTargets(["scripts/eval/cases.test.ts"], graph), ["src/a.ts", "src/b.ts", "src/z.ts"]);
+  assert.deepEqual(mutationTargets(["scripts/eval/cases.ts"], graph), ["src/a.ts", "src/b.ts", "src/z.ts"]);
 });
 
 test("a changed fake mutates the code of every test that uses it, directly or not", () => {

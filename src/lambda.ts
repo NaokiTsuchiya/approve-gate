@@ -4,19 +4,33 @@ import { GetParameterCommand, type GetParameterCommandOutput } from "@aws-sdk/cl
 import { createAppAuth } from "@octokit/auth-app";
 import { request } from "@octokit/request";
 import { z } from "zod";
+import { flagClient, readSwitch } from "./flags.ts";
 import { GitHub } from "./github.ts";
 import { review } from "./review.ts";
 import { loadStandardRules } from "./standard-rules.ts";
 import { processRecords, type SqsRecord, type WorkerDeps } from "./worker.ts";
 
-const Config = z.object({
-  GITHUB_APP_ID: z.coerce.number().int().positive(),
-  GITHUB_APP_PRIVATE_KEY_PARAMETER: z.string().min(1),
-  ANTHROPIC_API_KEY_PARAMETER: z.string().min(1),
-  GITHUB_API_URL: z.url().default("https://api.github.com"),
-  RULES_DIR: z.string().min(1).default("rules"),
-  REVIEW_EFFORT: z.enum(["low", "medium", "high"]).default("medium"),
-});
+const Config = z
+  .object({
+    GITHUB_APP_ID: z.coerce.number().int().positive(),
+    GITHUB_APP_PRIVATE_KEY_PARAMETER: z.string().min(1),
+    ANTHROPIC_API_KEY_PARAMETER: z.string().min(1),
+    GITHUB_API_URL: z.url().default("https://api.github.com"),
+    RULES_DIR: z.string().min(1).default("rules"),
+    REVIEW_EFFORT: z.enum(["low", "medium", "high"]).default("medium"),
+    APPCONFIG_AGENT_URL: z.url().default("http://localhost:2772"),
+    APPCONFIG_APPLICATION: z.string().min(1).optional(),
+    APPCONFIG_ENVIRONMENT: z.string().min(1).optional(),
+    APPCONFIG_PROFILE: z.string().min(1).optional(),
+  })
+  .refine(
+    (c) =>
+      [c.APPCONFIG_APPLICATION, c.APPCONFIG_ENVIRONMENT, c.APPCONFIG_PROFILE].every((v) => v === undefined) ||
+      [c.APPCONFIG_APPLICATION, c.APPCONFIG_ENVIRONMENT, c.APPCONFIG_PROFILE].every((v) => v !== undefined),
+    {
+      message: "APPCONFIG_APPLICATION・APPCONFIG_ENVIRONMENT・APPCONFIG_PROFILE は 3 つともそろえるか、どれも書かない",
+    },
+  );
 
 export interface ParameterStore {
   send(command: GetParameterCommand): Promise<Pick<GetParameterCommandOutput, "Parameter">>;
@@ -37,6 +51,15 @@ export function createHandler(
   }
   const config = parsed.data;
   const rulesDir = resolve(config.RULES_DIR);
+
+  const flags = config.APPCONFIG_APPLICATION
+    ? flagClient({
+        agentUrl: config.APPCONFIG_AGENT_URL,
+        application: config.APPCONFIG_APPLICATION,
+        environment: config.APPCONFIG_ENVIRONMENT as string,
+        profile: config.APPCONFIG_PROFILE as string,
+      })
+    : null;
 
   const parameters = new Map<string, Promise<string>>();
   const parameter = (name: string): Promise<string> => {
@@ -68,6 +91,8 @@ export function createHandler(
       return review(anthropic, rules, context, config.REVIEW_EFFORT);
     },
     standardRules: (set) => loadStandardRules(rulesDir, set),
+    gateSwitch: async (repository) => (flags ? readSwitch(flags, repository) : "on"),
+    now: Date.now,
     log,
   };
 

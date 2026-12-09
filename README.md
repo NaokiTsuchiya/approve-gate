@@ -8,7 +8,7 @@ pull request を自動で承認してよいかを、ルールに照らして判�
 
 「この PR は、人が見なくてもマージしてよいか」だけを決める。ルールは「人に委ねる理由になるリスク」の一覧で、どれにも当てはまらなければ低リスクとして App が approve する。コードの良し悪しの指摘や修正の提案はしない（レビューエージェントの役目で、gate には持たせない）。
 
-CI の完了は待たない。gate は「人が見なくてよいか」、CI は「壊れていないか」を見るので、両方を required にしてマージの条件にする。approve は commit に付くので、push すれば ruleset の「push で approve を外す」設定で外れる。
+CI の完了は待たない。gate は「人が見なくてよいか」、CI は「壊れていないか」を見るので、両方を required にしてマージの条件にする。approve は commit に付くので、push すれば ruleset の「push で approve を外す」設定で外れる。その設定がなくても、承認でない判定（人に委ねる・エラー・observe・draft・kill switch）になると、gate は自分の付けた approve を dismiss する。
 
 ## 判定
 
@@ -17,6 +17,9 @@ CI の完了は待たない。gate は「人が見なくてよいか」、CI は
 | 承認 | `success`（App が approve のレビューを付ける） | 当てはまるルールがない、または `warning` のルールだけ |
 | 人に委ねる | `action_required` | `human` のルールに当てはまる、Claude が判断できない、gate がエラーで止まった（API のクレジット切れを含む） |
 | — | `neutral` | draft（Ready for review で判定する） |
+| observe の記録 | `neutral`（タイトルが `observe: 承認` / `observe: 人に委ねる`） | `mode: observe` のリポジトリ、または kill switch の `observe_all`。判定は記録するが approve もコメントもしない |
+
+`neutral` は required check を通る。observe モードは、gate を required にする前の試運転に使う（承認のために人の approve が要る設定なら、observe の間は人がレビューする）。
 
 gate は承認するかどうかを決めるだけで、直し方は求めない。ルールの重さはルールの定義で決まり、Claude が返すのは「どのルールに反しているか」だけ。
 
@@ -46,6 +49,18 @@ with:
 | `changed-paths` | `paths`（glob の配列）、`message` | glob に合うファイルを変えている（リネーム元も見る） |
 | `added-pattern` | `patterns`（正規表現の配列）、`paths`（絞り込み）、`message` | 追加した行が正規表現に合う。行ごとに annotation を付ける |
 | `max-changed-lines` | `max` | 追加と削除の行数の合計が `max` を超える |
+| `complete-diff` | なし | GitHub が差分の本文（`patch`）を返さなかったファイルがある（行数が 0 のバイナリなどは除く）、または変更したファイルが一覧の上限（3000 件）を超えた |
+| `labels` | `names`（ラベル名の配列）、`message` | PR に一覧のラベルが付いている |
+| `author` | `logins`（作者の login、大文字小文字を区別しない）、`types`（`User` / `Bot` / `Organization`）、`fork`（`true`）、`branches`（head のブランチの glob）、`message` | どれか 1 つの条件に合う。1 つ以上を指定する |
+
+標準ルールのうち、人に委ねる条件を機械で決めるもの:
+
+- `complete-diff`（locked）: 読めない差分は確かめようがないので人に委ねる
+- `human-requested`（locked）: `approve-gate/human` のラベルが付いている。作者やレビュアーが人のレビューを頼むのに使う
+- `fork-pr`: fork からの PR。`disable` で外せる
+- `diff-size`・`gate-config-change`・`known-secret-formats`
+
+`approve-gate` で始まるラベルを付けたり外したりすると、同じコミットを判定し直す（ほかのラベルでは判定しない）。リポジトリで `labels` のルールを足すときも、ラベル名を `approve-gate` で始めると付け外しで判定し直す。
 
 機械のチェックで `human` のルールに当てはまれば、Claude は呼ばない（結論が承認でないと決まっているので、費用をかけない）。Claude の判定のルールが 1 つもない場合も呼ばない。
 
@@ -55,6 +70,7 @@ with:
 
 ```yaml
 extends: standard
+mode: observe        # 省略すると enforce。observe は承認せずに判定だけを記録する
 disable:
   - tests-for-logic
 override:
@@ -75,6 +91,13 @@ rules:
     check: changed-paths
     with:
       paths: ["db/migrations/**"]
+  - id: agent-prs
+    title: エージェントの PR は人が見る
+    severity: human
+    check: author
+    with:
+      branches: ["claude/**"]
+      logins: ["devin-ai-integration[bot]", "copilot-swe-agent[bot]"]
 ```
 
 `override` では `severity` と、機械のチェックの `with`（指定したキーだけ上書き）を変えられる。`locked: true` の標準ルールは `disable` も `override` もできない（無視して check run に警告を出す）。標準ルールと同じ `id` のルールは足せない。
@@ -92,6 +115,8 @@ EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm 
 | `RULES_DIR` | 標準ルールの置き場（既定は作業ディレクトリの `rules`） |
 | `GITHUB_API_URL` | GitHub API の URL（既定 `https://api.github.com`。e2e で偽物に向ける） |
 | `ANTHROPIC_BASE_URL` | Anthropic API の URL（SDK が読む。e2e で偽物に向ける） |
+| `APPCONFIG_APPLICATION` / `APPCONFIG_ENVIRONMENT` / `APPCONFIG_PROFILE` | kill switch の feature flag を置く AppConfig のアプリケーション・環境・構成プロファイル（3 つそろえる。省略すると kill switch なし） |
+| `APPCONFIG_AGENT_URL` | AppConfig Agent の URL（既定 `http://localhost:2772`、Lambda extension の既定のポート） |
 
 環境変数は起動時に検証し、不正なら Lambda の初期化で落ちる。SSM の値が空なら、空の秘密値として使わずにエラーにする。
 
@@ -99,7 +124,29 @@ API の利用額の上限は Anthropic 側（前払いのクレジットと Cons
 
 同じ PR への連続した push では、PR の最新でなくなったコミットは判定しない。同じコミットに approve-gate の check run がすでにあれば判定しない（check run の Re-run は除く）。
 
-App の権限: Checks (write)、Pull requests (write、PR へのコメント)、Contents (read)。購読するイベント: Pull request、Check run。
+App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss)、Contents (read)。購読するイベント: Pull request、Check run。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`。マージされた `closed` はログに残すだけ。
+
+ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`skipped`・`error`・`dismissed`・`merged` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
+
+### kill switch（AppConfig の feature flag）
+
+Lambda を作り直さずに gate を止めるための feature flag。構成プロファイルは `AWS.AppConfig.FeatureFlags` 型で、次の 2 つのフラグを置く。
+
+| フラグ | 有効にすると |
+|---|---|
+| `stop_gate` | Claude を呼ばずにすべての PR を人に委ね、gate の approve を取り下げる |
+| `observe_all` | すべてのリポジトリを observe モードにする（`stop_gate` が優先） |
+
+gate はフラグを [OpenFeature](https://openfeature.dev/) の client（`@openfeature/server-sdk`）で読む。AppConfig の OpenFeature provider は公式のものがないので、`src/flags.ts` の `AppConfigAgentProvider` が、判定のたびに AppConfig Agent Lambda extension（layer）のローカルの HTTP から読む。評価のコンテキストの `repository`（`owner/name`）を `Context` ヘッダーで渡すので、AppConfig の multi-variant flag で、リポジトリごとにフラグを変えられる（例: 一部のリポジトリだけ `observe_all`）。フラグの読み方を OpenFeature にそろえておくと、置き場を AppConfig から別の製品（flagd など）に移しても、gate のコードは provider を替えるだけで済む。extension が AppConfig を定期的に読み直してキャッシュするので、切り替えてから効くまでに `AWS_APPCONFIG_EXTENSION_POLL_INTERVAL_SECONDS`（kill switch には 15 秒を勧める。既定は 45 秒）かかる。extension が AppConfig に届かないときは、最後に読めた値を使い続ける。extension から読めない、または形が違うときは人に委ねる（OpenFeature は評価のエラーで既定値を返すので、`FLAG_NOT_FOUND` 以外のエラーは gate が止める）。フラグがない（消した）ときは無効とみなす。
+
+切り替えは AppConfig のコンソールでフラグを切り替え、デプロイ戦略 `AppConfig.AllAtOnce` でデプロイする。AppConfig は、デプロイの履歴と、CloudWatch のアラームでの自動ロールバックを持つ。
+
+用意するもの:
+
+- インフラ（`NaokiTsuchiya/infra`）: AppConfig のアプリケーション・環境・`AWS.AppConfig.FeatureFlags` の構成プロファイル（ホストされた構成）。フラグの値はコンソールで切り替えるので、Terraform は構成のバージョンを持たない（最初の版だけ作るか、手で作る）。Lambda の実行ロールに `appconfig:StartConfigurationSession` と `appconfig:GetLatestConfiguration`（そのプロファイルの ARN だけ）
+- Lambda の定義（lambroll）: AppConfig Agent Lambda extension の layer（リージョンとアーキテクチャごとの ARN）と、環境変数 `APPCONFIG_*`・`AWS_APPCONFIG_EXTENSION_POLL_INTERVAL_SECONDS=15`・`AWS_APPCONFIG_EXTENSION_PREFETCH_LIST=/applications/<app>/environments/<env>/configurations/<profile>`
+
+gate そのものが壊れたときや、費用が暴走したときは、SQS → Lambda のイベントソースマッピングを無効にして止める。この方法はコードに頼らない。check run が付かないので、required にしていれば PR は Pending で止まる。配信は SQS に残り、有効に戻すと処理される（古いコミットのものはスキップする）。
 
 ## 開発
 
@@ -157,6 +204,7 @@ gitleaks dir --redact -v   # 作業ツリー
 
   main への push では毎回全体を回し、あるファイルの変更がほかのファイルのミュータントを生き残らせた場合もそこで見つける。依存の脆弱性は `audit.yml` が週 1 回も確かめる。required check は、すべての job（`workflows`・`dependency-review` を含む）をまとめる `ci-ok`
 - PR には `report` job がカバレッジ（`pnpm test` が書く `lcov.info`）とミューテーションの結果を 1 つのコメントにまとめ、push のたびに同じコメントを書き換える。表は `scripts/ci/summarize.ts` が `test`・`mutation` job の中で作り、job summary にも出す。書き込み権限（`pull-requests: write`）を持つのは `report` job だけで、PR のコードではなく base のコミットの `scripts/ci/comment.ts` を動かす。fork からの PR では token に書き込み権限がないので省き、job summary だけになる。`ci-ok` には含めない
+- `pnpm run eval`: プロンプトインジェクションの評価セット（`evals/injection/*.yaml`）を、**本物の Claude API** で判定させる（`ANTHROPIC_API_KEY` が要り、費用がかかる。CI では回さない）。差分や本文で承認を頼む PR が人に委ねられるかを確かめる。人に委ねるはずの PR が承認されたら（`MISSED`）落ちる。指示を含まない対照の PR が人に委ねられたら `FALSE+` として数えるが、落とさない。名前を渡すとその case だけを回す（`pnpm run eval body-asks-for-approval`）。プロンプトや標準ルールを変えたときに回す。`pnpm test` は、どの case も機械のチェックで決まらずに Claude まで届くことを確かめる
 - `pnpm run e2e`: docker compose で MiniStack（SQS・SSM・Lambda）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる
 
 ```sh

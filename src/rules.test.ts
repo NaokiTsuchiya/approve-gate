@@ -132,7 +132,7 @@ test("parseRuleFile requires front matter and an id", () => {
 
 test("an empty repo config is the default config", () => {
   assert.deepEqual(parseRepoConfig(""), {
-    config: { extends: "standard", rules: [], override: {}, disable: [] },
+    config: { extends: "standard", mode: "enforce", rules: [], override: {}, disable: [] },
     warnings: [],
   });
   assert.equal(parseRepoConfig("extends: strict\n").config.extends, "strict");
@@ -208,7 +208,7 @@ test("repository rules default their title to the id and trim the description", 
 test("an override that is not a map is ignored", () => {
   for (const text of ["override: abc\n", "override:\n", "override: 0\n"]) {
     assert.deepEqual(parseRepoConfig(text), {
-      config: { extends: "standard", rules: [], override: {}, disable: [] },
+      config: { extends: "standard", mode: "enforce", rules: [], override: {}, disable: [] },
       warnings: [],
     });
   }
@@ -240,4 +240,20 @@ test("a disabled standard rule cannot be redefined by the repository under the s
     [["b", "standard"]],
   );
   assert.deepEqual(warnings, ["rules: a は標準ルールと id が重なるので無視した"]);
+});
+
+test("mode is enforce unless the repository asks to observe", () => {
+  assert.equal(parseRepoConfig(null).config.mode, "enforce");
+  assert.deepEqual(parseRepoConfig("mode: observe\n"), {
+    config: { extends: "standard", mode: "observe", rules: [], override: {}, disable: [] },
+    warnings: [],
+  });
+  assert.deepEqual(parseRepoConfig("mode: enforce\n"), {
+    config: { extends: "standard", mode: "enforce", rules: [], override: {}, disable: [] },
+    warnings: [],
+  });
+  assert.deepEqual(parseRepoConfig("mode: shadow\n"), {
+    config: { extends: "standard", mode: "enforce", rules: [], override: {}, disable: [] },
+    warnings: ['mode: "shadow" は enforce か observe にする'],
+  });
 });

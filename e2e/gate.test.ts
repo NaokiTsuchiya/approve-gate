@@ -115,9 +115,11 @@ const pullRequest = (number: number, headSha: string): FakePullRequest => ({
   body: "typo を直します。",
   draft: false,
   state: "open",
-  user: { login: OWNER },
-  head: { sha: headSha, ref: `fix-${number}` },
-  base: { sha: "base", ref: "main" },
+  user: { login: OWNER, type: "User" },
+  head: { sha: headSha, ref: `fix-${number}`, repo: { full_name: `${OWNER}/${REPO}` } },
+  base: { sha: "base", ref: "main", repo: { full_name: `${OWNER}/${REPO}` } },
+  labels: [],
+  changed_files: 1,
 });
 
 const readme: FakeFile = {
@@ -228,6 +230,7 @@ test("a finding hands the PR to a human and comments on it", async () => {
   assert.equal(check.conclusion, "action_required");
   assert.equal(check.output?.annotations?.length, 1);
   assert.deepEqual(await githubRequests("POST", `${REPO_PATH}/pulls/2/reviews`), []);
+  assert.equal((await githubRequests("GET", `${REPO_PATH}/pulls/2/reviews`)).length, 1);
   const [comment] = await comments(2);
   assert.ok(comment);
   assert.match(comment, /<!-- approve-gate -->/);

@@ -10,9 +10,15 @@ export interface PullRequest {
   body: string | null;
   draft: boolean;
   state: string;
-  user: { login: string };
-  head: { sha: string };
-  base: { ref: string; sha: string };
+  user: { login: string; type: string };
+  head: { sha: string; ref: string; repo: { full_name: string } | null };
+  base: { ref: string; sha: string; repo: { full_name: string } };
+  labels: { name: string }[];
+  changed_files: number;
+}
+
+export function isFork(pr: Pick<PullRequest, "head" | "base">): boolean {
+  return pr.head.repo?.full_name !== pr.base.repo.full_name;
 }
 
 export class GitHub {
@@ -124,6 +130,29 @@ export class GitHub {
 
   async approve(number: number, headSha: string, body: string): Promise<void> {
     await this.request("POST", `/pulls/${number}/reviews`, { body: { commit_id: headSha, event: "APPROVE", body } });
+  }
+
+  async dismissApprovals(number: number, marker: string, message: string): Promise<number[]> {
+    const ids: number[] = [];
+    for (let page = 1; ; page++) {
+      const response = await this.request("GET", `/pulls/${number}/reviews?per_page=100&page=${page}`);
+      const reviews = (await response.json()) as {
+        id: number;
+        state: string;
+        body: string;
+        user: { type: string } | null;
+      }[];
+      ids.push(
+        ...reviews
+          .filter((r) => r.state === "APPROVED" && r.user?.type === "Bot" && r.body.startsWith(marker))
+          .map((r) => r.id),
+      );
+      if (reviews.length < 100) break;
+    }
+    for (const id of ids) {
+      await this.request("PUT", `/pulls/${number}/reviews/${id}/dismissals`, { body: { message, event: "DISMISS" } });
+    }
+    return ids;
   }
 
   async upsertComment(number: number, existing: number | null, body: string): Promise<void> {

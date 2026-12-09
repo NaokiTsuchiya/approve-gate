@@ -18,8 +18,11 @@ export interface CheckSpec {
   params: unknown;
 }
 
+export type Mode = "enforce" | "observe";
+
 export interface RepoConfig {
   extends: string;
+  mode: Mode;
   rules: Rule[];
   override: Record<string, { severity?: Severity; with?: unknown }>;
   disable: string[];
@@ -55,12 +58,14 @@ export function parseRuleFile(text: string): Omit<Rule, "source"> {
 }
 
 export function parseRepoConfig(text: string | null): { config: RepoConfig; warnings: string[] } {
-  const config: RepoConfig = { extends: "standard", rules: [], override: {}, disable: [] };
+  const config: RepoConfig = { extends: "standard", mode: "enforce", rules: [], override: {}, disable: [] };
   const warnings: string[] = [];
   if (text === null) return { config, warnings };
 
   const raw = (parseYaml(text) ?? {}) as Record<string, unknown>;
   if (typeof raw.extends === "string") config.extends = raw.extends;
+  if (raw.mode === "enforce" || raw.mode === "observe") config.mode = raw.mode;
+  else if (raw.mode !== undefined) warnings.push(`mode: ${JSON.stringify(raw.mode)} は enforce か observe にする`);
 
   if (Array.isArray(raw.rules)) {
     for (const entry of raw.rules as Record<string, unknown>[]) {

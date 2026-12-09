@@ -89,6 +89,17 @@
           "state": "APPROVED"
         }
       }
+    },
+    {
+      "name": "no reviews on the pull request",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/repos/[^/]+/[^/]+/pulls/[0-9]+/reviews"
+      },
+      "response": {
+        "status": 200,
+        "jsonBody": []
+      }
     }
   ]
 }

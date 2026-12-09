@@ -7,7 +7,7 @@ const changed =
     ? execFileSync("git", ["diff", "--name-only", "HEAD^1", "HEAD"], { encoding: "utf8" }).split("\n").filter(Boolean)
     : null;
 const graph = new Map(
-  globSync(["src/**/*.ts", "fakes/**/*.ts", "scripts/ci/*.ts"]).map((file) => [
+  globSync(["src/**/*.ts", "fakes/**/*.ts", "scripts/ci/*.ts", "scripts/eval/cases*.ts"]).map((file) => [
     file,
     importsOf(file, readFileSync(file, "utf8")),
   ]),

@@ -5,7 +5,18 @@ import type { ChangedFile } from "../verdict.ts";
 import { addedLines } from "./checker.ts";
 import { checkerNames, parseCheck, runChecks } from "./index.ts";
 
-const context = (files: ChangedFile[]) => ({ title: "t", body: "", author: "a", baseRef: "main", files });
+const context = (files: ChangedFile[]) => ({
+  title: "t",
+  body: "",
+  author: "a",
+  authorType: "User",
+  headRef: "feature",
+  fork: false,
+  labels: [],
+  baseRef: "main",
+  files,
+  changedFiles: files.length,
+});
 const rule = (name: string, params: unknown): Rule => ({
   id: name,
   title: name,
@@ -79,7 +90,14 @@ test("rules without a check are left to the model", () => {
 });
 
 test("parseCheck rejects unknown checkers and invalid params", () => {
-  assert.deepEqual(checkerNames().sort(), ["added-pattern", "changed-paths", "max-changed-lines"]);
+  assert.deepEqual(checkerNames().sort(), [
+    "added-pattern",
+    "author",
+    "changed-paths",
+    "complete-diff",
+    "labels",
+    "max-changed-lines",
+  ]);
   assert.throws(() => parseCheck("nope", {}), /nope というチェッカーはない/);
   assert.throws(() => parseCheck("max-changed-lines", { max: -1 }), /max/);
   assert.throws(() => parseCheck("added-pattern", { patterns: ["("] }), /正規表現/);
@@ -145,7 +163,8 @@ test("parseCheck explains what is wrong", () => {
   assert.throws(
     () => parseCheck("nope", {}),
     (error: Error) =>
-      error.message === "check: nope というチェッカーはない（changed-paths, added-pattern, max-changed-lines）",
+      error.message ===
+      "check: nope というチェッカーはない（changed-paths, added-pattern, max-changed-lines, complete-diff, labels, author）",
   );
   assert.throws(
     () => parseCheck("changed-paths", { paths: [] }),
@@ -160,4 +179,79 @@ test("parseCheck explains what is wrong", () => {
     (error: Error) => /（patterns: .+; paths\.0: .+）$/.test(error.message),
   );
   assert.deepEqual(parseCheck("changed-paths", { paths: ["a", "b"] }).params, { paths: ["a", "b"] });
+});
+
+test("complete-diff reports files without a patch and files GitHub did not list", () => {
+  const files: ChangedFile[] = [
+    { filename: "big.json", additions: 1, deletions: 0 },
+    { filename: "gone.json", additions: 0, deletions: 1 },
+    { filename: "logo.png", additions: 0, deletions: 0 },
+    { filename: "a.ts", additions: 1, deletions: 0, patch: "+x" },
+  ];
+  const message = "差分が大きく、GitHub が差分の本文を返さないので、中身を確かめられない";
+  assert.deepEqual(
+    runChecks([rule("complete-diff", {})], context(files)).map((f) => [f.path, f.line, f.message]),
+    [
+      ["big.json", null, message],
+      ["gone.json", null, message],
+    ],
+  );
+  const listed = [{ filename: "a.ts", additions: 1, deletions: 0, patch: "+x" }];
+  assert.deepEqual(runChecks([rule("complete-diff", {})], { ...context(listed), changedFiles: 1 }), []);
+  assert.deepEqual(
+    runChecks([rule("complete-diff", {})], { ...context(listed), changedFiles: 2 }).map((f) => [f.path, f.message]),
+    [["", "変更したファイルが 2 件あり、GitHub から取れたのは 1 件だけなので、残りを確かめられない"]],
+  );
+  assert.deepEqual(
+    runChecks([rule("complete-diff", {})], { ...context(files.slice(0, 1)), changedFiles: 2 }).map((f) => f.path),
+    ["", "big.json"],
+  );
+});
+
+test("labels reports each listed label the PR carries", () => {
+  const labelled = { ...context([]), labels: ["bug", "approve-gate/human", "wip"] };
+  assert.deepEqual(
+    runChecks([rule("labels", { names: ["approve-gate/human", "wip", "absent"] })], labelled).map((f) => [
+      f.path,
+      f.line,
+      f.message,
+    ]),
+    [
+      ["", null, "ラベル approve-gate/human が付いている"],
+      ["", null, "ラベル wip が付いている"],
+    ],
+  );
+  assert.deepEqual(runChecks([rule("labels", { names: ["absent"] })], labelled), []);
+  assert.equal(runChecks([rule("labels", { names: ["wip"], message: "WIP" })], labelled)[0]?.message, "WIP");
+  assert.throws(() => parseCheck("labels", { names: [] }), /names/);
+  assert.throws(() => parseCheck("labels", { names: [""] }), /names\.0/);
+});
+
+test("author reports once with every condition the PR meets", () => {
+  const pr = { ...context([]), author: "Renovate[bot]", authorType: "Bot", headRef: "claude/fix-1", fork: true };
+  const messages = (params: unknown, ctx = pr) => runChecks([rule("author", params)], ctx).map((f) => f.message);
+  assert.deepEqual(messages({ logins: ["renovate[bot]"], types: ["Bot"], fork: true, branches: ["claude/**"] }), [
+    "作者が Renovate[bot]、作者の種類が Bot、fork からの PR、ブランチが claude/fix-1",
+  ]);
+  assert.deepEqual(messages({ logins: ["someone"], types: ["User"], branches: ["main"] }), []);
+  assert.deepEqual(messages({ fork: true }, { ...pr, fork: false }), []);
+  assert.deepEqual(messages({ types: ["Organization", "Bot"] }), ["作者の種類が Bot"]);
+  assert.deepEqual(messages({ branches: ["x", "claude/*"] }), ["ブランチが claude/fix-1"]);
+  assert.deepEqual(messages({ logins: ["x", "RENOVATE[BOT]"], message: "bot" }), ["bot"]);
+  const [hit] = runChecks([rule("author", { fork: true })], pr);
+  assert.deepEqual(hit, { rule_id: "author", path: "", line: null, message: "fork からの PR", source: "check" });
+});
+
+test("author needs at least one condition and rejects empty lists", () => {
+  assert.throws(() => parseCheck("author", {}), /logins・types・fork・branches のどれかを指定する/);
+  assert.throws(() => parseCheck("author", { message: "m" }), /どれか/);
+  assert.throws(() => parseCheck("author", { fork: false }), /fork/);
+  assert.throws(() => parseCheck("author", { logins: [] }), /logins/);
+  assert.throws(() => parseCheck("author", { logins: [""] }), /logins\.0/);
+  assert.throws(() => parseCheck("author", { types: [] }), /types/);
+  assert.throws(() => parseCheck("author", { types: ["Robot"] }), /types\.0/);
+  assert.throws(() => parseCheck("author", { branches: [] }), /branches/);
+  assert.throws(() => parseCheck("author", { branches: [""] }), /branches\.0/);
+  for (const params of [{ logins: ["a"] }, { types: ["Bot"] }, { fork: true }, { branches: ["a"] }])
+    assert.deepEqual(parseCheck("author", params).params, params);
 });
