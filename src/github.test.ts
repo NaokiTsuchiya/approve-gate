@@ -162,7 +162,7 @@ test("check runs: create, list by name and app, finish in chunks of 50", () =>
     assert.deepEqual(await github.checks("approve-gate", "head", fake.appId), []);
     const id = await github.startCheck("approve-gate", "head", "started:3:main");
     assert.deepEqual(await github.checks("approve-gate", "head", fake.appId), [
-      { id, status: "in_progress", external_id: "started:3:main" },
+      { id, status: "in_progress", external_id: "started:3:main", conclusion: null, summary: null },
     ]);
     assert.deepEqual(await github.checks("approve-gate", "head", 1), []);
     assert.deepEqual(await github.checks("lint", "head", fake.appId), []);
@@ -201,7 +201,13 @@ test("check runs: create, list by name and app, finish in chunks of 50", () =>
     assert.equal(run.external_id, "judged:3:main");
     assert.equal(run.output.summary?.length, 65_000);
     assert.deepEqual(await github.checks("approve-gate", "head", fake.appId), [
-      { id, status: "completed", external_id: "judged:3:main" },
+      {
+        id,
+        status: "completed",
+        external_id: "judged:3:main",
+        conclusion: "action_required",
+        summary: "s".repeat(65_000),
+      },
     ]);
   }));
 

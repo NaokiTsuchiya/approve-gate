@@ -165,7 +165,9 @@ GitHub や Claude API の一時的な失敗（5xx・429・接続の失敗・タ�
 
 API の利用額の上限は Anthropic 側（前払いのクレジットと Console のワークスペースの上限）で決める。超えると API がエラーを返し、gate は人に委ねる。
 
-同じ PR への連続した push では、PR の最新でなくなったコミットは判定しない。そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えたものなら、判定しない（check run の Re-run は除く）。照合には check run の `external_id`（`judged:<PR 番号>:<base ブランチ>`）を使う。draft のときの check run、実行中のまま残った check run、ほかの PR の check run は、判定済みとみなさない。実行中のまま残った check run は、SQS の再送のときに引き継いで閉じる。
+同じ PR への連続した push では、PR の最新でなくなったコミットは判定しない。そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えたものなら、判定しない（check run の Re-run は除く）。照合には check run の `external_id`（`judged:<PR 番号>:<base ブランチ>:<判定した中身の指紋>`）を使う。draft のときの check run、実行中のまま残った check run、ほかの PR の check run は、判定済みとみなさない。実行中のまま残った check run は、SQS の再送のときに引き継いで閉じる。
+
+push されても判定の入力が変わっていなければ、Claude を呼ばずに前のコミットの判定を引き継ぐ（Update branch や、差分が同じ rebase）。入力は、差分（ファイルごとの `patch`・行数・blob の sha）、タイトル、本文、作者、ラベルとその履歴、適用するルールと設定の警告、`mode`、モデル・effort・gate のバージョンで、これらの指紋（SHA-256 の先頭 32 桁）を check run の `external_id` に入れておく。`synchronize` の配信が持つ push 前のコミットに、同じ PR・同じ base・同じ指紋で `success` か `action_required` の check run があれば、その結論と本文を使う。observe の記録（`neutral`）、エラー、kill switch の結果は引き継がない。check run の Re-run とラベルの付け外しは、いつも判定し直す。引き継いだときは annotation を付けず、check run の本文とログ（`inheritedFrom`）に、どのコミットの判定かを書く。
 
 配信が届かずに check run が付かないときは、`approve-gate` で始まるラベルを付けて外すと判定し直す。
 

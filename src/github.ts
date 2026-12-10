@@ -130,8 +130,24 @@ export class GitHub {
         "GET",
         `/commits/${headSha}/check-runs?check_name=${encodeURIComponent(name)}&app_id=${appId}&filter=all&per_page=100&page=${page}`,
       );
-      const batch = json<{ check_runs: CheckRun[] }>(response).check_runs;
-      runs.push(...batch.map(({ id, status, external_id }) => ({ id, status, external_id })));
+      const batch = json<{
+        check_runs: {
+          id: number;
+          status: string;
+          external_id: string | null;
+          conclusion: string | null;
+          output: { summary: string | null };
+        }[];
+      }>(response).check_runs;
+      runs.push(
+        ...batch.map(({ id, status, external_id, conclusion, output }) => ({
+          id,
+          status,
+          external_id,
+          conclusion,
+          summary: output.summary,
+        })),
+      );
       if (batch.length < 100) return runs;
     }
   }

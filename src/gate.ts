@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import type { LabelEvent } from "./checks/checker.ts";
 import { runChecks } from "./checks/index.ts";
+import type { Prior } from "./delivery.ts";
 import { isFork, type PullRequest } from "./github.ts";
 import type { PullRequestContext, ReviewResult } from "./review.ts";
 import { type Mode, mergeRules, parseRepoConfig, type Rule } from "./rules.ts";
-import { type ChangedFile, decide, type Finding, GATE_CONFIG_PATH, type Outcome } from "./verdict.ts";
+import { type ChangedFile, decide, type Finding, GATE_CONFIG_PATH, inheritedOutcome, type Outcome } from "./verdict.ts";
 import { applies } from "./when.ts";
 
 export interface GateDeps {
@@ -14,6 +16,8 @@ export interface GateDeps {
   fileAt(path: string, ref: string): Promise<string | null>;
   standardRules(set: string): Rule[] | null;
   review(rules: Rule[], pr: PullRequestContext): Promise<ReviewResult>;
+  reviewer: string;
+  inherit(fingerprint: string): Promise<(Prior & { from: string }) | null>;
 }
 
 export interface GateResult {
@@ -28,6 +32,8 @@ export interface GateResult {
   reviewed: string[];
   skipped: string[];
   model: string | null;
+  fingerprint: string | null;
+  inheritedFrom: string | null;
 }
 
 const ruleIds = (findings: Finding[]) => [...new Set(findings.map((f) => f.rule_id))];
@@ -45,6 +51,8 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       reviewed: [],
       skipped: [],
       model: null,
+      fingerprint: null,
+      inheritedFrom: null,
       outcome: {
         verdict: "needs_human",
         conclusion: "neutral",
@@ -85,6 +93,10 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
 
   const rules = ruleSet.rules.filter((rule) => applies(rule.when, context));
   const skipped = ruleSet.rules.filter((rule) => !rules.includes(rule)).map((rule) => rule.id);
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify({ context, rules, ruleWarnings, mode: config.mode, reviewer: deps.reviewer }))
+    .digest("hex")
+    .slice(0, 32);
   if (rules.length === 0) {
     return {
       costUsd: 0,
@@ -97,6 +109,8 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       reviewed: [],
       skipped,
       model: null,
+      fingerprint,
+      inheritedFrom: null,
       outcome: decide({
         rules,
         findings: [],
@@ -128,7 +142,28 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       reviewed: [],
       skipped,
       model: null,
+      fingerprint,
+      inheritedFrom: null,
       outcome: decide({ rules, findings: checked, summary, humanReason: null, ruleWarnings }),
+    };
+  }
+
+  const prior = await deps.inherit(fingerprint);
+  if (prior) {
+    return {
+      costUsd: 0,
+      mode: config.mode,
+      rules: [],
+      cleared: [],
+      judged: true,
+      configSha,
+      checked: checkedIds,
+      reviewed: [],
+      skipped,
+      model: null,
+      fingerprint,
+      inheritedFrom: prior.from,
+      outcome: inheritedOutcome(prior, prior.from),
     };
   }
 
@@ -152,6 +187,8 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     reviewed: modelRules.map((rule) => rule.id),
     skipped,
     model: result.model,
+    fingerprint,
+    inheritedFrom: null,
     outcome,
   };
 }

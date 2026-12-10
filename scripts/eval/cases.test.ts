@@ -44,6 +44,8 @@ test("every case reaches Claude: no machine check decides it, and the model's an
         files: async () => c.files,
         sharedWith: async () => [],
         labelEvents: async () => [],
+        reviewer: "eval",
+        inherit: async () => null,
         tip: async () => "base",
         fileAt: async () => null,
         standardRules: (set) => loadStandardRules(rulesDir, set),

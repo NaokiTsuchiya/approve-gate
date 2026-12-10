@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LabelEvent } from "./checks/checker.ts";
+import type { Prior } from "./delivery.ts";
 import { type GateDeps, runGate } from "./gate.ts";
 import type { PullRequest } from "./github.ts";
 import type { PullRequestContext } from "./review.ts";
@@ -72,6 +73,8 @@ interface Options {
   standardRules?: GateDeps["standardRules"];
   sharedWith?: number[];
   labelEvents?: LabelEvent[];
+  reviewer?: string;
+  prior?: Prior & { from: string };
 }
 
 function setup(options: Options = {}) {
@@ -79,6 +82,7 @@ function setup(options: Options = {}) {
     review: 0,
     configRef: "",
     tipOf: "",
+    fingerprints: [] as string[],
     reviewedRules: [] as string[],
     body: "",
     context: null as PullRequestContext | null,
@@ -100,6 +104,11 @@ function setup(options: Options = {}) {
     files: async () => options.changed ?? [{ filename: "a.ts", additions: 1, deletions: 1, patch: "+x" }],
     sharedWith: async () => options.sharedWith ?? [],
     labelEvents: async () => options.labelEvents ?? [],
+    reviewer: options.reviewer ?? "claude-test medium v1",
+    inherit: async (fingerprint) => {
+      calls.fingerprints.push(fingerprint);
+      return options.prior ?? null;
+    },
     tip: async (branch) => {
       calls.tipOf = branch;
       return "tip-of-base";
@@ -146,6 +155,8 @@ test("draft PRs are not reviewed", async () => {
     reviewed: [],
     skipped: [],
     model: null,
+    fingerprint: null,
+    inheritedFrom: null,
     outcome: {
       verdict: "needs_human",
       conclusion: "neutral",
@@ -266,6 +277,73 @@ test("when every rule is left out by its when, the PR goes to a human", async ()
   assert.equal(calls.review, 0);
 });
 
+test("the fingerprint is the same for the same PR, config and reviewer, and changes with any of them", async () => {
+  const print = async (options: Options = {}) => {
+    const { pr, deps } = setup(options);
+    return (await runGate("o/r", pr, deps)).fingerprint as string;
+  };
+  const base = await print();
+  assert.match(base, /^[0-9a-f]{32}$/);
+  assert.equal(await print(), base);
+  assert.equal(await print({ pr: { head: { sha: "another", ref: "feature", repo: { full_name: "o/r" } } } }), base);
+
+  const different = [
+    await print({ pr: { title: "another" } }),
+    await print({ pr: { body: "more" } }),
+    await print({ pr: { labels: [{ name: "x" }] } }),
+    await print({ pr: { user: { login: "b", type: "User" } } }),
+    await print({ changed: [{ filename: "a.ts", additions: 1, deletions: 1, patch: "+y" }] }),
+    await print({ sharedWith: [2] }),
+    await print({ labelEvents: [{ action: "labeled", label: "x", actor: "r", actorType: "User" }] }),
+    await print({ config: "disable: [todo]\n" }),
+    await print({ config: "mode: observe\n" }),
+    await print({ config: "disable: [nope]\n" }),
+    await print({ reviewer: "claude-test high v1" }),
+  ];
+  assert.equal(new Set([base, ...different]).size, different.length + 1);
+});
+
+test("a verdict judged on the same fingerprint is carried over instead of calling the model", async () => {
+  const fresh = setup();
+  const judged = await runGate("o/r", fresh.pr, fresh.deps);
+  assert.deepEqual(fresh.calls.fingerprints, [judged.fingerprint]);
+  assert.equal(judged.inheritedFrom, null);
+
+  const machine = standard.filter((rule) => rule.check).map((rule) => rule.id);
+  const again = setup({ prior: { conclusion: "action_required", summary: "前の要約", from: "old" } });
+  assert.deepEqual(await runGate("o/r", again.pr, again.deps), {
+    costUsd: 0,
+    mode: "enforce",
+    rules: [],
+    cleared: [],
+    judged: true,
+    configSha: "tip-of-base",
+    checked: machine,
+    reviewed: [],
+    skipped: [],
+    model: null,
+    fingerprint: judged.fingerprint,
+    inheritedFrom: "old",
+    outcome: {
+      verdict: "needs_human",
+      conclusion: "action_required",
+      title: "人に委ねる",
+      summary:
+        "差分・タイトル・本文・ルールが old のときと同じなので、そのときの判定を引き継いだ。Claude は呼んでいない。\n\n前の要約",
+      annotations: [],
+    },
+  });
+  assert.equal(again.calls.review, 0);
+
+  const decisive = setup({
+    prior: { conclusion: "success", summary: "ok", from: "old" },
+    changed: [{ filename: "k.pem", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+-----BEGIN PRIVATE KEY-----" }],
+  });
+  const handed = await runGate("o/r", decisive.pr, decisive.deps);
+  assert.equal(handed.outcome.verdict, "needs_human");
+  assert.deepEqual([handed.inheritedFrom, decisive.calls.fingerprints], [null, []]);
+});
+
 test("warning checks do not stop the model and are reported", async () => {
   const { pr, deps, calls } = setup({
     changed: [{ filename: "a.ts", additions: 1, deletions: 0, patch: "@@ -1,0 +1 @@\n+// TODO" }],
@@ -322,7 +400,10 @@ test("a PR with no rule at all goes to a human", async () => {
     standardRules: (set) => (set === "standard" ? [] : null),
     config: "extends: gone\nmode: observe\n",
   });
-  assert.deepEqual(await runGate("o/r", pr, deps), {
+  const result = await runGate("o/r", pr, deps);
+  assert.match(result.fingerprint ?? "", /^[0-9a-f]{32}$/);
+  assert.deepEqual(calls.fingerprints, []);
+  assert.deepEqual(result, {
     costUsd: 0,
     mode: "observe",
     rules: [],
@@ -333,6 +414,8 @@ test("a PR with no rule at all goes to a human", async () => {
     reviewed: [],
     skipped: [],
     model: null,
+    fingerprint: result.fingerprint,
+    inheritedFrom: null,
     outcome: {
       verdict: "needs_human",
       conclusion: "action_required",

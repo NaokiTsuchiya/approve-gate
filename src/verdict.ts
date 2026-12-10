@@ -130,6 +130,27 @@ function describe(finding: Finding): string {
   return `\`${finding.rule_id}\`${where}: ${finding.message}${by}`;
 }
 
+const AUDIT_HEADING = "### 判定の記録";
+const INHERITED = "差分・タイトル・本文・ルールが ";
+
+export function inheritedOutcome(
+  prior: { conclusion: "success" | "action_required"; summary: string },
+  from: string,
+): Outcome {
+  const verdict: Verdict = prior.conclusion === "success" ? "approve" : "needs_human";
+  const audit = prior.summary.lastIndexOf(`\n\n${AUDIT_HEADING}`);
+  const judged = audit < 0 ? prior.summary : prior.summary.slice(0, audit);
+  const body = judged.startsWith(INHERITED) ? judged.slice(judged.indexOf("\n\n") + 2) : judged;
+  const note = `${INHERITED}${from} のときと同じなので、そのときの判定を引き継いだ。Claude は呼んでいない。`;
+  return {
+    verdict,
+    conclusion: prior.conclusion,
+    title: TITLE[verdict],
+    summary: [note, "", body].join("\n"),
+    annotations: [],
+  };
+}
+
 export interface Audit {
   headSha: string;
   baseRef: string;
@@ -137,6 +158,7 @@ export interface Audit {
   checked: string[];
   reviewed: string[];
   skipped: string[];
+  inheritedFrom: string | null;
   model: string | null;
   effort: string;
   version: string;
@@ -147,7 +169,11 @@ const code = (value: string) => `\`${value}\``;
 export function auditLines(audit: Audit): string[] {
   const ids = (list: string[]) => (list.length > 0 ? list.map(code).join(", ") : "なし");
   const config = audit.configSha ? `設定を読んだコミット: ${code(audit.configSha)}` : "設定は読んでいない";
-  const reviewer = audit.model ? `（${code(audit.model)}、effort ${code(audit.effort)}）` : "（Claude は呼んでいない）";
+  const reviewer = audit.model
+    ? `（${code(audit.model)}、effort ${code(audit.effort)}）`
+    : audit.inheritedFrom
+      ? `（${code(audit.inheritedFrom)} の判定を引き継いだ）`
+      : "（Claude は呼んでいない）";
   return [
     `- 判定したコミット: ${code(audit.headSha)}`,
     `- base: ${code(audit.baseRef)}（${config}）`,
@@ -159,7 +185,7 @@ export function auditLines(audit: Audit): string[] {
 }
 
 export function withAudit(outcome: Outcome, audit: Audit): Outcome {
-  return { ...outcome, summary: [outcome.summary, "", "### 判定の記録", ...auditLines(audit)].join("\n") };
+  return { ...outcome, summary: [outcome.summary, "", AUDIT_HEADING, ...auditLines(audit)].join("\n") };
 }
 
 export const COMMENT_MARKER = "<!-- approve-gate -->";

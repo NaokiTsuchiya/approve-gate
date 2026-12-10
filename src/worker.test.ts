@@ -22,13 +22,14 @@ const processJob = (job: Job, deps: WorkerDeps, attempt = FIRST) => runJob(job, 
 const processRecords = (records: SqsRecord[], deps: WorkerDeps, deadline = FIRST.deadline) =>
   runRecords(records, deps, deadline);
 
-const job: Job = { owner: "o", repo: "r", number: 1, installationId: 7, headSha: "head", rerun: false };
+const job: Job = { owner: "o", repo: "r", number: 1, installationId: 7, headSha: "head", rerun: false, before: null };
 
 interface FakeOptions {
   pr?: Partial<PullRequest>;
   later?: Partial<PullRequest>;
   failRecheck?: boolean;
   checks?: readonly CheckRun[];
+  checksAt?: Record<string, readonly CheckRun[]>;
   pullsWithHead?: number[];
   labelEvents?: LabelEvent[];
   existingComment?: number | null;
@@ -56,6 +57,7 @@ function setup(options: FakeOptions = {}) {
   const finishedAs: { id: number; externalId: string | null }[] = [];
   const shared: number[][] = [];
   const deadlines: number[] = [];
+  const asked: string[] = [];
   let pulls = 0;
   const github: GitHubClient = {
     pull: async () => ({
@@ -76,7 +78,10 @@ function setup(options: FakeOptions = {}) {
     files: async () => [{ filename: "a.ts", additions: 1, deletions: 0, patch: "+x" }],
     tip: async () => "tip-of-base",
     fileAt: async () => options.config ?? null,
-    checks: async () => [...(options.checks ?? [])],
+    checks: async (_name, headSha) => {
+      asked.push(headSha);
+      return [...(options.checksAt?.[headSha] ?? options.checks ?? [])];
+    },
     pullsWithHead: async () => options.pullsWithHead ?? [1],
     labelEvents: async () => options.labelEvents ?? [],
     startCheck: async (_name, _headSha, externalId) => {
@@ -112,6 +117,7 @@ function setup(options: FakeOptions = {}) {
   let clock = 1000;
   const deps: WorkerDeps = {
     appId: 42,
+    model: "claude-test",
     effort: "medium",
     version: "v1",
     github: async () => github,
@@ -141,6 +147,7 @@ function setup(options: FakeOptions = {}) {
     finishedAs,
     shared,
     deadlines,
+    asked,
   };
 }
 
@@ -219,12 +226,14 @@ test("the check run is created for the PR and its base, and marked as judged whe
   const clean = setup();
   await processJob(job, clean.deps);
   assert.deepEqual(clean.started, ["started:1:main"]);
-  assert.deepEqual(clean.finishedAs, [{ id: 5, externalId: "judged:1:main" }]);
+  assert.equal(clean.finishedAs[0]?.id, 5);
+  assert.match(clean.finishedAs[0]?.externalId ?? "", /^judged:1:main:[0-9a-f]{32}$/);
 
   const retargeted = setup({ pr: { base: { ref: "release", sha: "base", repo: { full_name: "o/r" } } } });
   await processJob(job, retargeted.deps);
   assert.deepEqual(retargeted.started, ["started:1:release"]);
-  assert.deepEqual(retargeted.finishedAs, [{ id: 5, externalId: "judged:1:release" }]);
+  assert.match(retargeted.finishedAs[0]?.externalId ?? "", /^judged:1:release:[0-9a-f]{32}$/);
+  assert.notEqual(retargeted.finishedAs[0]?.externalId?.split(":")[3], clean.finishedAs[0]?.externalId?.split(":")[3]);
 
   const failing = setup({
     review: async () => {
@@ -264,7 +273,8 @@ test("a check run left in progress by a failed attempt is finished instead of sk
   });
   assert.deepEqual(await processJob(job, deps), { verdict: "approve", costUsd: 0.2 });
   assert.deepEqual(events, ["finish", "approve head"]);
-  assert.deepEqual(finishedAs, [{ id: 8, externalId: "judged:1:main" }]);
+  assert.equal(finishedAs[0]?.id, 8);
+  assert.match(finishedAs[0]?.externalId ?? "", /^judged:1:main:[0-9a-f]{32}$/);
 });
 
 test("the other open PRs on the same head commit reach the gate, without this PR", async () => {
@@ -374,6 +384,7 @@ test("each verdict is logged as one structured entry", async () => {
       rules: [],
       cleared: ["s"],
       configSha: "tip-of-base",
+      inheritedFrom: null,
       model: "claude-test",
       effort: "medium",
       version: "v1",
@@ -423,6 +434,81 @@ test("the label history of the PR reaches the checks, so a label the author took
   assert.deepEqual(await processJob(job, deps), { verdict: "needs_human", costUsd: 0 });
   assert.match(finished[0]?.summary ?? "", /`human-requested`: ラベル approve-gate\/human は外されているが/);
   assert.deepEqual(reviewed, []);
+});
+
+test("a push that leaves the diff, title, body and rules as they were carries the verdict over without calling Claude", async () => {
+  const first = setup();
+  await processJob(job, first.deps);
+  const judgedAs = first.finishedAs[0]?.externalId as string;
+  const prior = (conclusion: string, id = 3): CheckRun => ({
+    id,
+    status: "completed",
+    external_id: judgedAs,
+    conclusion,
+    summary: first.finished[0]?.summary as string,
+  });
+  const pushed = { ...job, before: "old" };
+
+  const approved = setup({ checksAt: { old: [prior("success")] } });
+  assert.deepEqual(await processJob(pushed, approved.deps), { verdict: "approve", costUsd: 0 });
+  assert.deepEqual(approved.reviewed, []);
+  assert.deepEqual(approved.asked, ["head", "old"]);
+  assert.deepEqual(approved.events, ["start", "finish", "approve head"]);
+  assert.equal(
+    approved.finished[0]?.summary,
+    [
+      "差分・タイトル・本文・ルールが old のときと同じなので、そのときの判定を引き継いだ。Claude は呼んでいない。",
+      "",
+      "ok",
+      "",
+      "### 判定の記録",
+      "- 判定したコミット: `head`",
+      "- base: `main`（設定を読んだコミット: `tip-of-base`）",
+      "- 機械のチェックで見たルール: なし",
+      "- Claude が見たルール: なし（`old` の判定を引き継いだ）",
+      "- approve-gate のバージョン: `v1`",
+    ].join("\n"),
+  );
+  assert.deepEqual(approved.finishedAs, [{ id: 5, externalId: judgedAs }]);
+  assert.deepEqual(
+    [approved.logs[0]?.inheritedFrom, approved.logs[0]?.model, approved.logs[0]?.costUsd],
+    ["old", null, 0],
+  );
+  assert.equal(first.logs[0]?.inheritedFrom, null);
+
+  const handed = setup({ checksAt: { old: [prior("success", 3), prior("action_required", 4)] } });
+  assert.deepEqual(await processJob(pushed, handed.deps), { verdict: "needs_human", costUsd: 0 });
+  assert.deepEqual(handed.reviewed, []);
+  assert.deepEqual(handed.events, ["start", "finish", "dismiss"]);
+  assert.equal(handed.comments.length, 1);
+
+  const observed = setup({ checksAt: { old: [prior("neutral")] } });
+  assert.deepEqual(await processJob(pushed, observed.deps), { verdict: "approve", costUsd: 0.2 });
+  assert.deepEqual(observed.reviewed, ["o/r"]);
+});
+
+test("a verdict is not carried over when what was judged differs, or when the delivery is not a push", async () => {
+  const first = setup();
+  await processJob(job, first.deps);
+  const judgedAs = first.finishedAs[0]?.externalId as string;
+  const prior: CheckRun = { id: 3, status: "completed", external_id: judgedAs, conclusion: "success", summary: "ok" };
+  const pushed = { ...job, before: "old" };
+
+  const retitled = setup({ checksAt: { old: [prior] }, pr: { title: "another" } });
+  assert.deepEqual(await processJob(pushed, retitled.deps), { verdict: "approve", costUsd: 0.2 });
+  assert.deepEqual(retitled.reviewed, ["o/r"]);
+
+  const shifted = { model: "claude-testm", effort: "edium" };
+  for (const change of [{ model: "claude-next" }, { effort: "high" }, { version: "v2" }, shifted]) {
+    const changed = setup({ checksAt: { old: [prior] } });
+    Object.assign(changed.deps, change);
+    await processJob(pushed, changed.deps);
+    assert.deepEqual(changed.reviewed, ["o/r"], JSON.stringify(change));
+  }
+
+  const opened = setup({ checksAt: { old: [prior] } });
+  assert.deepEqual(await processJob(job, opened.deps), { verdict: "approve", costUsd: 0.2 });
+  assert.deepEqual(opened.asked, ["head"]);
 });
 
 test("the kill switch stops the gate without calling the model", async () => {

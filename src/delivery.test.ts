@@ -3,8 +3,10 @@ import { test } from "node:test";
 import {
   type CheckRun,
   checkIds,
+  inheritable,
   type Job,
   jobFromDelivery,
+  judgedId,
   latestCheck,
   mergedFromDelivery,
   movedSince,
@@ -27,7 +29,17 @@ test("pull_request with metadata becomes a job", () => {
     installationId: 7,
     headSha: "sha12",
     rerun: false,
+    before: null,
   });
+});
+
+test("a push carries the commit it replaced, so its verdict can be carried over; other events carry none", () => {
+  const delivery = (action: string, before?: string) =>
+    jobFromDelivery(JSON.stringify({ ...common, action, pull_request: pullRequest(12), before }));
+  assert.equal(delivery("synchronize", "old")?.before, "old");
+  assert.equal(delivery("synchronize")?.before, null);
+  assert.equal(delivery("opened", "old")?.before, null);
+  assert.equal(delivery("converted_to_draft", "old")?.before, null);
 });
 
 test("raw pull_request payload without metadata is understood", () => {
@@ -62,11 +74,12 @@ test("re-run of our own check run becomes a rerun job; other check runs do not",
     installationId: 7,
     headSha: "abc",
     rerun: true,
+    before: null,
   });
   assert.equal(jobFromDelivery(JSON.stringify(theirs)), null);
 });
 
-const job: Job = { owner: "o", repo: "r", number: 1, installationId: 7, headSha: "new", rerun: false };
+const job: Job = { owner: "o", repo: "r", number: 1, installationId: 7, headSha: "new", rerun: false, before: null };
 
 const open = { number: 1, state: "open", head: { sha: "new" }, base: { ref: "main" } };
 const run = (external_id: string | null, status = "completed", id = 5): CheckRun => ({ id, status, external_id });
@@ -85,6 +98,67 @@ test("only a check judged for this PR and base counts as already reviewed", () =
   assert.equal(skipReason(job, open, run("judged:1:release")), null);
   assert.equal(skipReason(job, open, run(null)), null);
   assert.equal(skipReason(job, { ...open, base: { ref: "release" } }, run("judged:1:release")), "already-reviewed");
+});
+
+test("a judged check counts as reviewed with or without the fingerprint of what was judged", () => {
+  assert.equal(judgedId({ number: 1, base: { ref: "main" } }, null), "judged:1:main");
+  assert.equal(judgedId({ number: 1, base: { ref: "main" } }, "abc"), "judged:1:main:abc");
+  assert.equal(skipReason(job, open, run("judged:1:main:abc")), "already-reviewed");
+  assert.equal(skipReason(job, open, run("judged:1:mainline")), null);
+  assert.equal(skipReason(job, open, run("judged:12:main:abc")), null);
+  assert.equal(skipReason(job, open, run("x-judged:1:main:abc")), null);
+});
+
+test("a verdict is carried over only from the latest check judged for this PR and base on the same fingerprint", () => {
+  const pr = { number: 1, base: { ref: "main" } };
+  const done = (
+    id: number,
+    external_id: string,
+    conclusion: string | null,
+    summary: string | null = "s",
+  ): CheckRun => ({
+    id,
+    status: "completed",
+    external_id,
+    conclusion,
+    summary,
+  });
+  assert.equal(inheritable([], pr, "abc"), null);
+  assert.deepEqual(inheritable([done(1, "judged:1:main:abc", "success")], pr, "abc"), {
+    conclusion: "success",
+    summary: "s",
+  });
+  assert.deepEqual(inheritable([done(1, "judged:1:main:abc", "action_required", null)], pr, "abc"), {
+    conclusion: "action_required",
+    summary: "",
+  });
+  assert.equal(inheritable([done(1, "judged:1:main:abc", "neutral")], pr, "abc"), null);
+  assert.equal(inheritable([done(1, "judged:1:main:abc", null)], pr, "abc"), null);
+  assert.equal(inheritable([{ id: 1, status: "in_progress", external_id: "judged:1:main:abc" }], pr, "abc"), null);
+  assert.equal(inheritable([done(1, "judged:1:main:other", "success")], pr, "abc"), null);
+  assert.equal(inheritable([done(1, "judged:1:main", "success")], pr, "abc"), null);
+  assert.equal(inheritable([done(1, "judged:2:main:abc", "success")], pr, "abc"), null);
+  assert.equal(inheritable([done(1, "judged:1:release:abc", "success")], pr, "abc"), null);
+  assert.deepEqual(
+    inheritable(
+      [done(1, "judged:1:main:abc", "success", "old"), done(3, "judged:1:main:abc", "action_required", "new")],
+      pr,
+      "abc",
+    ),
+    { conclusion: "action_required", summary: "new" },
+  );
+  assert.equal(
+    inheritable([done(1, "judged:1:main:abc", "success"), done(3, "judged:1:main:abc", "neutral")], pr, "abc"),
+    null,
+  );
+  assert.deepEqual(
+    inheritable(
+      [done(1, "judged:1:main:abc", "success", "kept"), done(3, "judged:1:main:other", "neutral")],
+      pr,
+      "abc",
+    ),
+    { conclusion: "success", summary: "kept" },
+  );
 });
 
 test("an explicit re-run reviews again even if a check exists", () => {
@@ -150,6 +224,7 @@ test("without a header, a payload with a check_run is a check_run event", () => 
     installationId: 7,
     headSha: "abc",
     rerun: true,
+    before: null,
   });
   assert.equal(jobFromDelivery(JSON.stringify({ ...both, action: "opened" })), null);
 });
@@ -197,6 +272,7 @@ test("approve-gate labels and conversion to draft re-evaluate the same commit; o
       installationId: 7,
       headSha: "sha5",
       rerun: true,
+      before: null,
     });
     assert.equal(delivery(action, "bug"), null);
     assert.equal(delivery(action, "my approve-gate"), null);
@@ -217,6 +293,7 @@ test("changing the base branch re-evaluates the same commit; other edits are ign
     installationId: 7,
     headSha: "sha5",
     rerun: true,
+    before: null,
   });
   assert.equal(edited({ title: { from: "old" } }), null);
   assert.equal(edited({}), null);
