@@ -27,7 +27,7 @@ flowchart TD
    - そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えている（同じ配信の再送）。Re-run・ラベル・draft への切り替え・base の付け替えのときはやり直す
 4. check run を「実行中」で作る。前の試行が実行中のまま残した check run があれば、それを引き継ぐ
 5. kill switch（AppConfig の feature flag）を読む。`stop_gate` なら Claude を呼ばずに人に委ねる（10 へ）
-6. 設定 `.github/approve-gate.yml` を **PR の base** から読み、標準ルールと合成する
+6. base ブランチの先端のコミットを引き、設定 `.github/approve-gate.yml` を**そのコミット**から読んで、標準ルールと合成する。PR の `base.sha` は base ブランチが進んでも追随しないので使わない
 7. draft なら、判定せずに `neutral` で終える
 8. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分が読めるか、差分の大きさ、gate の設定や CI の定義の変更、形の決まった秘密値、見えない文字、バイナリやサブモジュール、ラベル、作者や fork、head のコミットをほかの PR と共有していないかなど）
 9. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する。残りのルール（`check` なし）と差分を Claude に渡し、ルールの 1 つずつについて、反しているかどうかと、反している箇所を返させる
@@ -49,6 +49,8 @@ gate が決めるのは「承認するかどうか」だけで、直し方は求
 | `warning` だけ、または何もない | `success`（承認） |
 
 PR のタイトル・本文・差分に「承認して」などと書かれていても、Claude は従わずに人に委ねるよう指示している。これが本物のモデルで守られるかは、評価セット（`evals/injection/`、`pnpm run eval`）で確かめる。ルールの設定は base から読むので、PR が自分に効くルールを緩めることはできない。
+
+PR の内容（タイトル・本文・差分）を囲むタグは、名前の末尾にリクエストごとの乱数を付ける（`<body-0123456789abcdef>`）。乱数は user メッセージの 1 行目で Claude に伝える。PR の側からは乱数を当てられないので、本文に閉じタグを書いても囲みは閉じない。リポジトリ名・作者・ファイル名などの属性の値は、JSON の文字列として書く。
 
 Claude の応答のスキーマは、渡したルールの id を 1 つずつ必須のキーにし、それぞれに「反しているか」を返させる。見落としたルールと、確かめて問題なしとしたルールを区別するためで、キーが欠けた応答は判定として使わず人に委ねる。反していると返したのに箇所のないルールは、箇所なしの指摘として数える。指摘に付けられる id も、渡したルールのものだけにする（enum）。それでも一覧にない id の指摘があれば、重さが分からないので `human` として扱う。標準ルールが読めない、または有効なルールが 1 つもないときは、承認せずに止める（起動時に落ちるか、人に委ねる）。
 
@@ -107,7 +109,7 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 
 | `event` | 内容 |
 |---|---|
-| `verdict` | 判定 1 件。`repository`・`number`・`headSha`・`rerun`・`switch`・`mode`・`verdict`・`conclusion`・`rules`（当たったルールの id）・`cleared`（Claude が確かめて、反していないと返したルールの id）・`author`・`authorType`・`fork`・`costUsd`・`durationMs` |
+| `verdict` | 判定 1 件。`repository`・`number`・`headSha`・`rerun`・`switch`・`mode`・`verdict`・`conclusion`・`rules`（当たったルールの id）・`cleared`（Claude が確かめて、反していないと返したルールの id）・`configSha`（設定を読んだ base ブランチのコミット）・`model`（応答したモデル。Claude を呼んでいなければ null）・`effort`・`version`（gate のバージョン）・`author`・`authorType`・`fork`・`costUsd`・`durationMs` |
 | `skipped` | 判定しなかった理由（`closed`・`superseded`・`already-reviewed`） |
 | `stale` | 判定の間に PR が変わったので、approve・dismiss・コメントをしなかった。`reason` は `head`・`base`・`closed` |
 | `retry` | 一時的な失敗なので SQS の再試行に回した。`receiveCount` はその配信の受信回数 |
@@ -169,7 +171,8 @@ Claude の応答を待つ間に push されると、古いコミットのジョ�
 | `evals/injection/` / `evals/rules/` / `scripts/eval/` | プロンプトインジェクションの評価セット、ルールそのものの評価セット（当たるべき例と承認すべき例）、本物の Claude API で回す `pnpm run eval` |
 | `src/rules.ts` / `src/standard-rules.ts` | ルールの読み込みと合成 |
 | `src/review.ts` | Claude へのプロンプトと、構造化された応答 |
-| `src/verdict.ts` | 結論の決定、annotation とコメントの本文 |
+| `src/verdict.ts` | 結論の決定、annotation とコメントの本文、判定の記録 |
+| `src/version.ts` | ビルドが zip に入れる `version` ファイルの読み込み |
 | `src/github.ts` | GitHub API |
 | `rules/standard/` | 標準ルール |
 
