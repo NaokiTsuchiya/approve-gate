@@ -170,6 +170,7 @@ pnpm run build
 依存の取り込みは `pnpm-workspace.yaml` で絞る。
 
 - `minimumReleaseAge`: 公開から 3 日たっていない版は入らない（Renovate・mise も 3 日）
+- Renovate の minor と patch の PR は、`ci-ok` が通れば GitHub の auto-merge でマージされる。0.x の依存、major、digest の更新は人がマージする
 - `trustPolicy: no-downgrade`: 以前の版より信頼の度合い（provenance・trusted publisher）が下がった版は入らない。乗っ取られたアカウントから手で publish された版を弾く
 - `allowBuilds`: install 時のスクリプトは一覧にあるもの（esbuild）だけが動く。pnpm 12 の既定（`strictDepBuilds`・`blockExoticSubdeps`）で、一覧にないスクリプトを持つ依存と、git や tarball の URL から来る間接依存は install を落とす
 
