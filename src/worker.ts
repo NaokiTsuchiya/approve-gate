@@ -29,6 +29,7 @@ export type GitHubClient = Pick<
   GitHub,
   | "pull"
   | "files"
+  | "tip"
   | "fileAt"
   | "checks"
   | "pullsWithHead"
@@ -130,6 +131,7 @@ const STOPPED: GateResult = {
   rules: [],
   cleared: [],
   judged: true,
+  configSha: null,
   outcome: humanOutcome("gate を止めているので判定していない（kill switch）。人がレビューする。"),
 };
 
@@ -154,6 +156,7 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
         : await runGate(`${job.owner}/${job.repo}`, pr, {
             files: () => github.files(job.number),
             sharedWith: async () => (await github.pullsWithHead(job.headSha)).filter((n) => n !== job.number),
+            tip: (branch) => github.tip(branch),
             fileAt: (path, ref) => github.fileAt(path, ref),
             standardRules: deps.standardRules,
             review: (rules, context) => deps.review(rules, context, attempt.deadline),
@@ -172,6 +175,7 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
       conclusion: outcome.conclusion,
       rules: result.rules,
       cleared: result.cleared,
+      configSha: result.configSha,
       author: pr.user.login,
       authorType: pr.user.type,
       fork: isFork(pr),

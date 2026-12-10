@@ -66,7 +66,7 @@ function addPullRequest(github: import("../fakes/github.ts").FakeGitHub) {
       state: "open",
       user: { login: "a", type: "User" },
       head: { sha: "head", ref: "feature", repo: { full_name: "o/r" } },
-      base: { sha: "base", ref: "main", repo: { full_name: "o/r" } },
+      base: { sha: "ba5e".repeat(10), ref: "main", repo: { full_name: "o/r" } },
       labels: [],
       changed_files: 1,
     },

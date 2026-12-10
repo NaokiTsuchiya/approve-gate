@@ -7,6 +7,7 @@ import { type ChangedFile, decide, type Finding, GATE_CONFIG_PATH, type Outcome 
 export interface GateDeps {
   files(): Promise<ChangedFile[]>;
   sharedWith(): Promise<number[]>;
+  tip(branch: string): Promise<string>;
   fileAt(path: string, ref: string): Promise<string | null>;
   standardRules(set: string): Rule[] | null;
   review(rules: Rule[], pr: PullRequestContext): Promise<ReviewResult>;
@@ -19,6 +20,7 @@ export interface GateResult {
   rules: string[];
   cleared: string[];
   judged: boolean;
+  configSha: string | null;
 }
 
 const ruleIds = (findings: Finding[]) => [...new Set(findings.map((f) => f.rule_id))];
@@ -31,6 +33,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       rules: [],
       cleared: [],
       judged: false,
+      configSha: null,
       outcome: {
         verdict: "needs_human",
         conclusion: "neutral",
@@ -41,7 +44,8 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     };
   }
 
-  const { config, warnings } = parseRepoConfig(await deps.fileAt(GATE_CONFIG_PATH, pr.base.sha));
+  const configSha = await deps.tip(pr.base.ref);
+  const { config, warnings } = parseRepoConfig(await deps.fileAt(GATE_CONFIG_PATH, configSha));
   let standard = deps.standardRules(config.extends);
   if (!standard) {
     warnings.push(`extends: ${config.extends} という標準ルールはないので standard を使った`);
@@ -57,6 +61,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       rules: [],
       cleared: [],
       judged: true,
+      configSha,
       outcome: decide({
         rules: ruleSet.rules,
         findings: [],
@@ -98,6 +103,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       rules: ruleIds(checked),
       cleared: [],
       judged: true,
+      configSha,
       outcome: decide({ rules: ruleSet.rules, findings: checked, summary, humanReason: null, ruleWarnings }),
     };
   }
@@ -117,6 +123,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     rules: ruleIds(findings),
     cleared: result.cleared,
     judged: true,
+    configSha,
     outcome,
   };
 }

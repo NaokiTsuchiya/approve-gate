@@ -114,6 +114,14 @@ export class GitHub {
     return response.status === 404 ? null : response.body;
   }
 
+  async tip(branch: string): Promise<string> {
+    const ref = branch.split("/").map(encodeURIComponent).join("/");
+    const path = `/commits/heads/${ref}`;
+    const { body } = await this.request("GET", path, { accept: "application/vnd.github.sha" });
+    if (!/^[0-9a-f]{40,64}$/.test(body)) throw new Error(`GitHub GET ${path}: コミットの sha が返らなかった`);
+    return body;
+  }
+
   async checks(name: string, headSha: string, appId: number): Promise<CheckRun[]> {
     const runs: CheckRun[] = [];
     for (let page = 1; ; page++) {

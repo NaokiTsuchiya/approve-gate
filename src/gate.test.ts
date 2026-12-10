@@ -76,6 +76,7 @@ function setup(options: Options = {}) {
   const calls = {
     review: 0,
     configRef: "",
+    tipOf: "",
     reviewedRules: [] as string[],
     body: "",
     context: null as PullRequestContext | null,
@@ -96,6 +97,10 @@ function setup(options: Options = {}) {
   const deps: GateDeps = {
     files: async () => options.changed ?? [{ filename: "a.ts", additions: 1, deletions: 1, patch: "+x" }],
     sharedWith: async () => options.sharedWith ?? [],
+    tip: async (branch) => {
+      calls.tipOf = branch;
+      return "tip-of-base";
+    },
     fileAt: async (_path, ref) => {
       calls.configRef = ref;
       return options.config ?? null;
@@ -112,14 +117,16 @@ function setup(options: Options = {}) {
   return { pr, deps, calls };
 }
 
-test("clean PR is approved, reads config from base and reports its cost", async () => {
+test("clean PR is approved, reads config from the tip of the base branch and reports its cost", async () => {
   const { pr, deps, calls } = setup();
   const result = await runGate("o/r", pr, deps);
   assert.equal(result.outcome.conclusion, "success");
   assert.equal(result.outcome.summary, "ok");
   assert.equal(result.costUsd, 0.1);
   assert.equal(result.judged, true);
-  assert.equal(calls.configRef, "base");
+  assert.equal(calls.tipOf, "main");
+  assert.equal(calls.configRef, "tip-of-base");
+  assert.equal(result.configSha, "tip-of-base");
   assert.equal(calls.body, "");
 });
 
@@ -131,6 +138,7 @@ test("draft PRs are not reviewed", async () => {
     rules: [],
     cleared: [],
     judged: false,
+    configSha: null,
     outcome: {
       verdict: "needs_human",
       conclusion: "neutral",
@@ -140,6 +148,7 @@ test("draft PRs are not reviewed", async () => {
     },
   });
   assert.equal(calls.review, 0);
+  assert.equal(calls.tipOf, "");
 });
 
 test("the model only judges rules without a check", async () => {
@@ -244,6 +253,7 @@ test("a PR with no rule at all goes to a human", async () => {
     rules: [],
     cleared: [],
     judged: true,
+    configSha: "tip-of-base",
     outcome: {
       verdict: "needs_human",
       conclusion: "action_required",

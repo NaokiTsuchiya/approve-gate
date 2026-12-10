@@ -15,6 +15,20 @@
       }
     },
     {
+      "name": "tip of the base branch",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/repos/[^/]+/[^/]+/commits/heads/.+"
+      },
+      "response": {
+        "status": 200,
+        "body": "0123456789abcdef0123456789abcdef01234567",
+        "headers": {
+          "Content-Type": "application/vnd.github.sha; charset=utf-8"
+        }
+      }
+    },
+    {
       "name": "repository config is missing",
       "request": {
         "method": "GET",
