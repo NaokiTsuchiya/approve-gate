@@ -35,27 +35,16 @@ export function importsOf(file: string, source: string): Imports {
   );
 }
 
-const MUTATION_UNAFFECTED = [
-  ...DOCS,
-  "e2e/**",
-  "scripts/package.ts",
-  "scripts/copy-rules.ts",
-  "scripts/eval/run.ts",
-  "evals/**",
-  "biome.json",
-  ".github/**",
-  "scripts/ci/summarize.ts",
-  "scripts/ci/comment.ts",
-];
+const MUTATION_UNAFFECTED = ["scripts/ci/summarize.ts", "scripts/ci/comment.ts"];
 const PIPELINE = [
   ".mise.toml",
   "pnpm-workspace.yaml",
+  "stryker.config.json",
   ".github/workflows/ci.yml",
   "scripts/ci/mutation.ts",
   "scripts/ci/select-jobs.ts",
 ];
 const MUTATED = ["src/**/*.ts", "scripts/ci/changes.ts", "scripts/ci/report.ts"];
-const TEST_SUPPORT = ["**/*.test.ts", "**/*.test.ts.snapshot", "fakes/**/*.ts", "scripts/eval/*.ts"];
 
 export const SMOKE_TARGET = "src/handler.ts";
 
@@ -74,21 +63,16 @@ function reachable(from: string, graph: ReadonlyMap<string, Imports>): Set<strin
   return seen;
 }
 
-export function mutationTargets(
-  changed: readonly string[] | null,
-  graph: ReadonlyMap<string, Imports>,
-): string[] | null {
-  if (changed === null) return null;
+export function mutationTargets(changed: readonly string[], graph: ReadonlyMap<string, Imports>): string[] {
   const roots = [...graph.keys()].map((root) => reachable(root, graph));
   const targets = new Set<string>();
   for (const file of changed) {
     if (PIPELINE.includes(file)) targets.add(SMOKE_TARGET);
-    else if (MUTATION_UNAFFECTED.some((glob) => matchesGlob(file, glob))) continue;
+    else if (MUTATION_UNAFFECTED.includes(file)) continue;
     else if (isCode(file)) {
       if (graph.has(file)) targets.add(file);
     } else {
       const support = file.replace(/\.snapshot$/, "");
-      if (!TEST_SUPPORT.some((glob) => matchesGlob(file, glob)) || !graph.has(support)) return null;
       for (const reached of roots.filter((reached) => reached.has(support)))
         for (const covered of reached) if (isCode(covered)) targets.add(covered);
     }

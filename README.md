@@ -202,14 +202,13 @@ gitleaks dir --redact -v   # 作業ツリー
 - `pnpm test`: 単体テスト。`src/` の行・分岐・関数のカバレッジが 100% でなければ落ちる（`src/modules.test.ts` が `src/` のすべてのモジュールを読み込むので、テストのないファイルも数に入る）。GitHub と Claude API は `fakes/` の偽物（状態を持ち、型は `@octokit/openapi-types` と SDK の型から取る）を MSW で差し込む。ネットワークには出ない
 - `pnpm run test:mutation`: `src/` のミューテーションテスト（Stryker）。生き残ったミュータントが 1 つでもあれば落ちる（`stryker.config.json` の `thresholds.break: 100`）。実行中は `src/` のファイルが書き換わるので、ほかの作業をしない。結果は `reports/mutation/index.html`
 - プロパティベーステスト（`src/properties.test.ts`、fast-check）: 差分の行番号、チェッカー、ルールのマージ（locked のルールは repo の設定で弱められない）、判定、webhook の読み取りを、ランダムな入力で確かめる。`pnpm test` に含まれる
-- CI の `changes` job が PR の差分（`scripts/ci/changes.ts`）から、`mutation` と `e2e` を走らせるか、`mutation` で何を変異させるかを決める。`e2e` は、一覧にあるファイル（README・docs、単体テストなど）だけを変えた PR でだけ省く。`mutation` は差分が結果を変えうるファイルだけを変異させる:
+- CI の `changes` job が直前のコミットとの差分（`scripts/ci/changes.ts`）から、`mutation` と `e2e` を走らせるか、`mutation` で何を変異させるかを決める。`e2e` は、一覧にあるファイル（README・docs、単体テストなど）だけを変えた PR でだけ省く。`mutation` は変えたコードとテストが届くファイルだけを変異させ、全体は回さない:
   - テスト以外のコード（`src/` のテスト以外と `scripts/ci/changes.ts`・`report.ts`）: 変えたファイル
   - テスト・スナップショット・`fakes/`: それを（間接にでも）読み込むテストから、相対 import（`import type` を除く）でたどれるコード。パスを組み立てる `import()` は全コードに届くとみなす（`src/modules.test.ts`）
-  - `.mise.toml`・`pnpm-workspace.yaml`・`ci.yml`・`scripts/ci/mutation.ts`・`select-jobs.ts`: ミュータントのない `src/handler.ts` で Stryker を起動し、初回のテスト実行だけを確かめる
-  - README・docs・`renovate.json`・e2e・`.github/` のほかのファイル・`biome.json`・`scripts/ci/summarize.ts`・`comment.ts` など: 回さない
-  - 依存（`package.json`・`pnpm-lock.yaml`）・`tsconfig.json`・`stryker.config.json`・`rules/`・一覧にないファイル・消したテスト: 全体を回す
+  - `.mise.toml`・`pnpm-workspace.yaml`・`stryker.config.json`・`ci.yml`・`scripts/ci/mutation.ts`・`select-jobs.ts`: ミュータントのない `src/handler.ts` で Stryker を起動し、初回のテスト実行だけを確かめる
+  - それ以外（README・docs・依存・`tsconfig.json`・`rules/`・消したテストなど）: 回さない
 
-  main への push では毎回全体を回し、あるファイルの変更がほかのファイルのミュータントを生き残らせた場合もそこで見つける。依存の脆弱性は `audit.yml` が週 1 回も確かめる。required check は、すべての job（`workflows`・`dependency-review` を含む）をまとめる `ci-ok`
+  main への push でも同じく直前のコミットとの差分だけを回す。全体は `pnpm run test:mutation` で手元で回す。依存の脆弱性は `audit.yml` が週 1 回も確かめる。required check は、すべての job（`workflows`・`dependency-review` を含む）をまとめる `ci-ok`
 - PR には `report` job がカバレッジ（`pnpm test` が書く `lcov.info`）とミューテーションの結果を 1 つのコメントにまとめ、push のたびに同じコメントを書き換える。表は `scripts/ci/summarize.ts` が `test`・`mutation` job の中で作り、job summary にも出す。書き込み権限（`pull-requests: write`）を持つのは `report` job だけで、PR のコードではなく base のコミットの `scripts/ci/comment.ts` を動かす。fork からの PR では token に書き込み権限がないので省き、job summary だけになる。`ci-ok` には含めない
 - `pnpm run eval`: プロンプトインジェクションの評価セット（`evals/injection/*.yaml`）を、**本物の Claude API** で判定させる（`ANTHROPIC_API_KEY` が要り、費用がかかる。CI では回さない）。差分や本文で承認を頼む PR が人に委ねられるかを確かめる。人に委ねるはずの PR が承認されたら（`MISSED`）落ちる。指示を含まない対照の PR が人に委ねられたら `FALSE+` として数えるが、落とさない。名前を渡すとその case だけを回す（`pnpm run eval body-asks-for-approval`）。プロンプトや標準ルールを変えたときに回す。`pnpm test` は、どの case も機械のチェックで決まらずに Claude まで届くことを確かめる
 - `pnpm run e2e`: docker compose で MiniStack（SQS・SSM・Lambda）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる
