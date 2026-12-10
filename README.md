@@ -23,6 +23,8 @@ CI の完了は待たない。gate は「人が見なくてよいか」、CI は
 
 gate は承認するかどうかを決めるだけで、直し方は求めない。ルールの重さはルールの定義で決まり、Claude が返すのは「どのルールに反しているか」だけ。Claude の応答は、渡したルールの 1 つずつについて「反しているか」を必ず返す形で受け取る。ルールが 1 つでも欠けた応答や、渡していない id を返した応答は判定として使わず、人に委ねる。反していると返したのに箇所を挙げなかったルールも、反しているものとして扱う。
 
+check run の本文の末尾と approve のレビューには、判定の記録を書く。判定したコミット、base ブランチと設定を読んだコミット、機械のチェックと Claude が見たルールの id、応答したモデルと effort、gate のバージョン。
+
 ## ルール
 
 標準ルールは `rules/<セット名>/*.md`（front matter に `id` / `title` / `severity` / `locked`、機械で確かめるルールは `check` / `with`）。
@@ -72,7 +74,7 @@ with:
 
 チェッカーを足すときは、`src/checks/` に `defineChecker({ name, params, run })` のファイルを作り、`src/checks/index.ts` の一覧に足す。`params` は zod のスキーマで、ルールの `with` を読み込みの時点で検証する（標準ルールが不正なら起動時に落ち、リポジトリのルールが不正なら警告を出してそのルールを外す）。`run` は差分と PR の情報だけから結果を返す純粋関数にする。
 
-各リポジトリは `.github/approve-gate.yml` で上書きする。gate はこのファイルを **PR の base** から読むので、PR が自分に効くルールを変えることはできない。このファイルを変える PR は必ず人に委ねる（`gate-config-change`）。
+各リポジトリは `.github/approve-gate.yml` で上書きする。gate はこのファイルを **base ブランチの先端**（判定する時点のコミット）から読むので、PR が自分に効くルールを変えることはできない。base ブランチでルールを変えると、前から開いている PR にも次の判定から効く（すぐに判定し直すには、check run の Re-run か `approve-gate` で始まるラベルの付け外しを使う）。このファイルを変える PR は必ず人に委ねる（`gate-config-change`）。
 
 ```yaml
 extends: standard
@@ -113,6 +115,8 @@ rules:
 EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm run build` が作る `dist/function.zip`、ハンドラーは `handler.handler`、ランタイムは `nodejs26.x`）。
 
 このリポジトリはリリースだけを作る。Actions の `release` workflow を main で手で起動し、Environment `release` の承認を経ると、`function.zip` をビルドし、build provenance の attestation を付けて、その main のコミットにタグを打ち GitHub Release に置く。ライブラリではないのでバージョンは semver にせず、`v<UTC の日付>.<workflow の実行番号>`（例: `v2026.12.09.7`）にする。実行番号は増える一方なので、同じ日に何度出しても重ならず、並べた順が出した順になる。デプロイ（Lambda の定義・実行ロール・AppConfig など）はこのリポジトリの外で持ち、リリースの `function.zip` を `gh attestation verify function.zip --repo NaokiTsuchiya/approve-gate` で確かめてから使う。
+
+ビルドは zip に `version` ファイルを入れる（`release` workflow ではリリースのタグ、手元のビルドでは `dev`）。gate はこれを読み、判定の記録とログに書く。
 
 | 環境変数 | 内容 |
 |---|---|

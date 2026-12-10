@@ -84,6 +84,45 @@ test("fileAt reads the file at the given ref, or null when missing", () =>
     assert.equal(await github.fileAt(".github/approve-gate.yml", "head"), null);
   }));
 
+test("tip reads the commit a branch points at, whatever characters its name has", () =>
+  withFakes(async ({ github: fake }) => {
+    const sha = "0123456789abcdef".repeat(4);
+    fake.setTip("o", "r", "main", sha.slice(0, 40));
+    fake.setTip("o", "r", "release/1.0 #x?", sha);
+    const github = new GitHub("tok", "o", "r");
+    assert.equal(await github.tip("main"), sha.slice(0, 40));
+    assert.equal(await github.tip("release/1.0 #x?"), sha);
+    assert.deepEqual(
+      fake.requests.map((request) => [request.path, request.accept]),
+      [
+        ["/repos/o/r/commits/heads/main", "application/vnd.github.sha"],
+        ["/repos/o/r/commits/heads/release/1.0%20%23x%3F", "application/vnd.github.sha"],
+      ],
+    );
+    await assert.rejects(github.tip("gone"), /GitHub GET \/commits\/heads\/gone: 422/);
+  }));
+
+test("tip refuses anything that is not a commit sha, so a bad reply is not read as a missing config", () =>
+  withFakes(async ({ github: fake }) => {
+    const github = new GitHub("tok", "o", "r");
+    const sha = "0123456789abcdef".repeat(4);
+    for (const reply of [
+      sha.slice(0, 39),
+      `${sha}0`,
+      `x${sha.slice(0, 40)}`,
+      `${sha.slice(0, 40)}\n`,
+      "G".repeat(40),
+      "",
+    ]) {
+      fake.setTip("o", "r", "main", reply);
+      await assert.rejects(
+        github.tip("main"),
+        /GitHub GET \/commits\/heads\/main: コミットの sha が返らなかった/,
+        reply,
+      );
+    }
+  }));
+
 test("check runs: create, list by name and app, finish in chunks of 50", () =>
   withFakes(async ({ github: fake }) => {
     const github = new GitHub("tok", "o", "r");

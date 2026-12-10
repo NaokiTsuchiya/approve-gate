@@ -64,6 +64,7 @@ interface FakeRepo {
   pulls: Map<number, FakePullRequest>;
   files: Map<number, FakeFile[]>;
   contents: Map<string, string>;
+  tips: Map<string, string>;
   comments: Map<number, FakeComment[]>;
   reviews: Map<number, FakeReview[]>;
 }
@@ -106,7 +107,14 @@ export class FakeGitHub {
     const key = `${owner}/${name}`;
     let repo = this.repos.get(key);
     if (!repo) {
-      repo = { pulls: new Map(), files: new Map(), contents: new Map(), comments: new Map(), reviews: new Map() };
+      repo = {
+        pulls: new Map(),
+        files: new Map(),
+        contents: new Map(),
+        tips: new Map(),
+        comments: new Map(),
+        reviews: new Map(),
+      };
       this.repos.set(key, repo);
     }
     return repo;
@@ -116,6 +124,11 @@ export class FakeGitHub {
     const repo = this.repo(owner, name);
     repo.pulls.set(pr.number, pr);
     repo.files.set(pr.number, files);
+    if (!repo.tips.has(pr.base.ref)) repo.tips.set(pr.base.ref, pr.base.sha);
+  }
+
+  setTip(owner: string, name: string, branch: string, sha: string): void {
+    this.repo(owner, name).tips.set(branch, sha);
   }
 
   setFile(owner: string, name: string, ref: string, path: string, content: string): void {
@@ -252,6 +265,15 @@ export class FakeGitHub {
         return accept === "application/vnd.github.raw+json"
           ? new Response(content, { status: 200 })
           : json({ type: "file", encoding: "base64", content: Buffer.from(content).toString("base64") });
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/commits\/heads\/(.+)$/,
+      handle: (m, { repo, accept }) => {
+        const sha = repo.tips.get(decodeURIComponent(m[1]));
+        if (sha === undefined) return json({ message: `No commit found for SHA: heads/${m[1]}` }, 422);
+        return accept === "application/vnd.github.sha" ? new Response(sha, { status: 200 }) : json({ sha });
       },
     },
     {

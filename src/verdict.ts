@@ -130,6 +130,36 @@ function describe(finding: Finding): string {
   return `\`${finding.rule_id}\`${where}: ${finding.message}${by}`;
 }
 
+export interface Audit {
+  headSha: string;
+  baseRef: string;
+  configSha: string | null;
+  checked: string[];
+  reviewed: string[];
+  model: string | null;
+  effort: string;
+  version: string;
+}
+
+const code = (value: string) => `\`${value}\``;
+
+export function auditLines(audit: Audit): string[] {
+  const ids = (list: string[]) => (list.length > 0 ? list.map(code).join(", ") : "なし");
+  const config = audit.configSha ? `設定を読んだコミット: ${code(audit.configSha)}` : "設定は読んでいない";
+  const reviewer = audit.model ? `（${code(audit.model)}、effort ${code(audit.effort)}）` : "（Claude は呼んでいない）";
+  return [
+    `- 判定したコミット: ${code(audit.headSha)}`,
+    `- base: ${code(audit.baseRef)}（${config}）`,
+    `- 機械のチェックで見たルール: ${ids(audit.checked)}`,
+    `- Claude が見たルール: ${ids(audit.reviewed)}${reviewer}`,
+    `- approve-gate のバージョン: ${code(audit.version)}`,
+  ];
+}
+
+export function withAudit(outcome: Outcome, audit: Audit): Outcome {
+  return { ...outcome, summary: [outcome.summary, "", "### 判定の記録", ...auditLines(audit)].join("\n") };
+}
+
 export const COMMENT_MARKER = "<!-- approve-gate -->";
 
 export function shouldComment(outcome: Outcome, hasExisting: boolean): boolean {

@@ -76,6 +76,7 @@ function setup(options: Options = {}) {
   const calls = {
     review: 0,
     configRef: "",
+    tipOf: "",
     reviewedRules: [] as string[],
     body: "",
     context: null as PullRequestContext | null,
@@ -96,6 +97,10 @@ function setup(options: Options = {}) {
   const deps: GateDeps = {
     files: async () => options.changed ?? [{ filename: "a.ts", additions: 1, deletions: 1, patch: "+x" }],
     sharedWith: async () => options.sharedWith ?? [],
+    tip: async (branch) => {
+      calls.tipOf = branch;
+      return "tip-of-base";
+    },
     fileAt: async (_path, ref) => {
       calls.configRef = ref;
       return options.config ?? null;
@@ -106,20 +111,22 @@ function setup(options: Options = {}) {
       calls.body = context.body;
       calls.context = context;
       calls.reviewedRules = rules.map((rule) => rule.id);
-      return { summary: "ok", findings: [], needsHumanReason: null, cleared: [], costUsd: 0.1 };
+      return { summary: "ok", findings: [], needsHumanReason: null, cleared: [], costUsd: 0.1, model: "claude-test" };
     },
   };
   return { pr, deps, calls };
 }
 
-test("clean PR is approved, reads config from base and reports its cost", async () => {
+test("clean PR is approved, reads config from the tip of the base branch and reports its cost", async () => {
   const { pr, deps, calls } = setup();
   const result = await runGate("o/r", pr, deps);
   assert.equal(result.outcome.conclusion, "success");
   assert.equal(result.outcome.summary, "ok");
   assert.equal(result.costUsd, 0.1);
   assert.equal(result.judged, true);
-  assert.equal(calls.configRef, "base");
+  assert.equal(calls.tipOf, "main");
+  assert.equal(calls.configRef, "tip-of-base");
+  assert.equal(result.configSha, "tip-of-base");
   assert.equal(calls.body, "");
 });
 
@@ -131,6 +138,10 @@ test("draft PRs are not reviewed", async () => {
     rules: [],
     cleared: [],
     judged: false,
+    configSha: null,
+    checked: [],
+    reviewed: [],
+    model: null,
     outcome: {
       verdict: "needs_human",
       conclusion: "neutral",
@@ -140,6 +151,7 @@ test("draft PRs are not reviewed", async () => {
     },
   });
   assert.equal(calls.review, 0);
+  assert.equal(calls.tipOf, "");
 });
 
 test("the model only judges rules without a check", async () => {
@@ -180,6 +192,22 @@ test("a check that hands over to a human skips the model", async () => {
   );
   assert.equal(calls.review, 0);
   assert.equal(costUsd, 0);
+});
+
+test("the result records which rules the checks and Claude looked at, and the model that answered", async () => {
+  const machine = standard.filter((rule) => rule.check).map((rule) => rule.id);
+  const judged = standard.filter((rule) => !rule.check).map((rule) => rule.id);
+  assert.ok(machine.length > 0 && judged.length > 0);
+
+  const clean = setup();
+  const reviewed = await runGate("o/r", clean.pr, clean.deps);
+  assert.deepEqual([reviewed.checked, reviewed.reviewed, reviewed.model], [machine, judged, "claude-test"]);
+
+  const decisive = setup({
+    changed: [{ filename: "k.pem", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+-----BEGIN PRIVATE KEY-----" }],
+  });
+  const handed = await runGate("o/r", decisive.pr, decisive.deps);
+  assert.deepEqual([handed.checked, handed.reviewed, handed.model], [machine, [], null]);
 });
 
 test("warning checks do not stop the model and are reported", async () => {
@@ -244,6 +272,10 @@ test("a PR with no rule at all goes to a human", async () => {
     rules: [],
     cleared: [],
     judged: true,
+    configSha: "tip-of-base",
+    checked: [],
+    reviewed: [],
+    model: null,
     outcome: {
       verdict: "needs_human",
       conclusion: "action_required",
@@ -373,6 +405,7 @@ test("the result lists each rule that was hit once, from checks and the model", 
     needsHumanReason: null,
     cleared: ["other"],
     costUsd: 0,
+    model: "claude-test",
   });
   const judged = await runGate("o/r", pr, deps);
   assert.deepEqual(judged.rules, ["todo", "s"]);
