@@ -141,6 +141,7 @@ test("review sends the rules as a cached system prompt and asks for structured o
     const result = await review(client(), rules, context, "medium", unlimited);
     assert.deepEqual(result.findings, []);
     assert.equal(result.costUsd, 0.18);
+    assert.equal(result.model, "claude-opus-5-5");
     const [request] = anthropic.requests;
     assert.ok(request);
     assert.equal(request.model, "claude-opus-5-5");
@@ -295,6 +296,7 @@ for (const [name, scenario, reason] of [
         needsHumanReason: reason,
         cleared: [],
         costUsd: 0.18,
+        model: "claude-opus-5-5",
       });
     }));
 }

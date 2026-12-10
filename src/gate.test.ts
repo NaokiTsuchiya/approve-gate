@@ -111,7 +111,7 @@ function setup(options: Options = {}) {
       calls.body = context.body;
       calls.context = context;
       calls.reviewedRules = rules.map((rule) => rule.id);
-      return { summary: "ok", findings: [], needsHumanReason: null, cleared: [], costUsd: 0.1 };
+      return { summary: "ok", findings: [], needsHumanReason: null, cleared: [], costUsd: 0.1, model: "claude-test" };
     },
   };
   return { pr, deps, calls };
@@ -139,6 +139,9 @@ test("draft PRs are not reviewed", async () => {
     cleared: [],
     judged: false,
     configSha: null,
+    checked: [],
+    reviewed: [],
+    model: null,
     outcome: {
       verdict: "needs_human",
       conclusion: "neutral",
@@ -189,6 +192,22 @@ test("a check that hands over to a human skips the model", async () => {
   );
   assert.equal(calls.review, 0);
   assert.equal(costUsd, 0);
+});
+
+test("the result records which rules the checks and Claude looked at, and the model that answered", async () => {
+  const machine = standard.filter((rule) => rule.check).map((rule) => rule.id);
+  const judged = standard.filter((rule) => !rule.check).map((rule) => rule.id);
+  assert.ok(machine.length > 0 && judged.length > 0);
+
+  const clean = setup();
+  const reviewed = await runGate("o/r", clean.pr, clean.deps);
+  assert.deepEqual([reviewed.checked, reviewed.reviewed, reviewed.model], [machine, judged, "claude-test"]);
+
+  const decisive = setup({
+    changed: [{ filename: "k.pem", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+-----BEGIN PRIVATE KEY-----" }],
+  });
+  const handed = await runGate("o/r", decisive.pr, decisive.deps);
+  assert.deepEqual([handed.checked, handed.reviewed, handed.model], [machine, [], null]);
 });
 
 test("warning checks do not stop the model and are reported", async () => {
@@ -254,6 +273,9 @@ test("a PR with no rule at all goes to a human", async () => {
     cleared: [],
     judged: true,
     configSha: "tip-of-base",
+    checked: [],
+    reviewed: [],
+    model: null,
     outcome: {
       verdict: "needs_human",
       conclusion: "action_required",
@@ -383,6 +405,7 @@ test("the result lists each rule that was hit once, from checks and the model", 
     needsHumanReason: null,
     cleared: ["other"],
     costUsd: 0,
+    model: "claude-test",
   });
   const judged = await runGate("o/r", pr, deps);
   assert.deepEqual(judged.rules, ["todo", "s"]);

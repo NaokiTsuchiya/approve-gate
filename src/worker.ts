@@ -16,6 +16,7 @@ import { type GitHub, isFork, type PullRequest } from "./github.ts";
 import type { PullRequestContext, ReviewResult } from "./review.ts";
 import type { Rule } from "./rules.ts";
 import {
+  auditLines,
   COMMENT_MARKER,
   commentBody,
   humanOutcome,
@@ -23,6 +24,7 @@ import {
   observed,
   shouldComment,
   type Verdict,
+  withAudit,
 } from "./verdict.ts";
 
 export type GitHubClient = Pick<
@@ -53,6 +55,8 @@ export interface Attempt {
 
 export interface WorkerDeps {
   appId: number;
+  effort: string;
+  version: string;
   github(job: Job): Promise<GitHubClient>;
   review(rules: Rule[], pr: PullRequestContext, deadline: number): Promise<ReviewResult>;
   standardRules: GateDeps["standardRules"];
@@ -82,16 +86,23 @@ async function comment(github: GitHubClient, job: Job, outcome: Outcome, deps: W
   }
 }
 
-async function approve(github: GitHubClient, job: Job, deps: WorkerDeps): Promise<void> {
+async function approve(github: GitHubClient, job: Job, record: string[], deps: WorkerDeps): Promise<void> {
+  const body = [COMMENT_MARKER, "approve-gate: 低リスクと判定したので承認する。", "", ...record].join("\n");
   try {
-    await github.approve(job.number, job.headSha, `${COMMENT_MARKER}\napprove-gate: 低リスクと判定したので承認する。`);
+    await github.approve(job.number, job.headSha, body);
   } catch (error) {
     deps.log({ event: "approve-error", ...where(job), error: String(error) });
   }
 }
 
-async function settleApproval(github: GitHubClient, job: Job, outcome: Outcome, deps: WorkerDeps): Promise<void> {
-  if (outcome.conclusion === "success") return approve(github, job, deps);
+async function settleApproval(
+  github: GitHubClient,
+  job: Job,
+  outcome: Outcome,
+  record: string[] | null,
+  deps: WorkerDeps,
+): Promise<void> {
+  if (outcome.conclusion === "success" && record) return approve(github, job, record, deps);
   try {
     const dismissed = await github.dismissApprovals(
       job.number,
@@ -109,6 +120,7 @@ async function settle(
   job: Job,
   pr: PullRequest,
   outcome: Outcome,
+  record: string[] | null,
   deps: WorkerDeps,
 ): Promise<void> {
   try {
@@ -121,7 +133,7 @@ async function settle(
     deps.log({ event: "recheck-error", ...where(job), error: String(error) });
     return;
   }
-  await settleApproval(github, job, outcome, deps);
+  await settleApproval(github, job, outcome, record, deps);
   await comment(github, job, outcome, deps);
 }
 
@@ -132,6 +144,9 @@ const STOPPED: GateResult = {
   cleared: [],
   judged: true,
   configSha: null,
+  checked: [],
+  reviewed: [],
+  model: null,
   outcome: humanOutcome("gate を止めているので判定していない（kill switch）。人がレビューする。"),
 };
 
@@ -162,9 +177,19 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
             review: (rules, context) => deps.review(rules, context, attempt.deadline),
           });
     const mode = gateSwitch === "observe" ? "observe" : result.mode;
-    const outcome = mode === "observe" ? observed(result.outcome) : result.outcome;
+    const audit = {
+      headSha: job.headSha,
+      baseRef: pr.base.ref,
+      configSha: result.configSha,
+      checked: result.checked,
+      reviewed: result.reviewed,
+      model: result.model,
+      effort: deps.effort,
+      version: deps.version,
+    };
+    const outcome = withAudit(mode === "observe" ? observed(result.outcome) : result.outcome, audit);
     await github.finishCheck(checkId, outcome, result.judged ? ids.judged : null);
-    await settle(github, job, pr, outcome, deps);
+    await settle(github, job, pr, outcome, auditLines(audit), deps);
     deps.log({
       event: "verdict",
       ...where(job),
@@ -176,6 +201,9 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
       rules: result.rules,
       cleared: result.cleared,
       configSha: result.configSha,
+      model: result.model,
+      effort: deps.effort,
+      version: deps.version,
       author: pr.user.login,
       authorType: pr.user.type,
       fork: isFork(pr),
@@ -192,7 +220,7 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
     deps.log({ event: "error", ...where(job), error: message });
     const outcome = humanOutcome(`gate がエラーで止まった: ${message}\n\nやり直すときは check run の Re-run を使う。`);
     await github.finishCheck(checkId, outcome, ids.judged);
-    await settle(github, job, pr, outcome, deps);
+    await settle(github, job, pr, outcome, null, deps);
     return { error: message };
   }
 }

@@ -51,6 +51,7 @@ export interface ReviewResult {
   needsHumanReason: string | null;
   cleared: string[];
   costUsd: number;
+  model: string;
 }
 
 export function buildSystemPrompt(rules: Rule[]): string {
@@ -173,6 +174,7 @@ export async function review(
       needsHumanReason: parsed,
       cleared: [],
       costUsd: cost,
+      model: response.model,
     };
   }
   const located = new Set(parsed.findings.map((finding) => finding.rule_id));
@@ -187,5 +189,6 @@ export async function review(
     needsHumanReason: parsed.needs_human_reason,
     cleared: rules.map((rule) => rule.id).filter((id) => !hit.has(id)),
     costUsd: cost,
+    model: response.model,
   };
 }

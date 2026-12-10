@@ -21,6 +21,9 @@ export interface GateResult {
   cleared: string[];
   judged: boolean;
   configSha: string | null;
+  checked: string[];
+  reviewed: string[];
+  model: string | null;
 }
 
 const ruleIds = (findings: Finding[]) => [...new Set(findings.map((f) => f.rule_id))];
@@ -34,6 +37,9 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       cleared: [],
       judged: false,
       configSha: null,
+      checked: [],
+      reviewed: [],
+      model: null,
       outcome: {
         verdict: "needs_human",
         conclusion: "neutral",
@@ -62,6 +68,9 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       cleared: [],
       judged: true,
       configSha,
+      checked: [],
+      reviewed: [],
+      model: null,
       outcome: decide({
         rules: ruleSet.rules,
         findings: [],
@@ -92,6 +101,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
   const checked = runChecks(ruleSet.rules, context);
   const decisive = checked.some((f) => severityOf.get(f.rule_id) !== "warning");
   const modelRules = ruleSet.rules.filter((rule) => !rule.check);
+  const checkedIds = ruleSet.rules.filter((rule) => rule.check).map((rule) => rule.id);
 
   if (decisive || modelRules.length === 0) {
     const summary = decisive
@@ -104,6 +114,9 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       cleared: [],
       judged: true,
       configSha,
+      checked: checkedIds,
+      reviewed: [],
+      model: null,
       outcome: decide({ rules: ruleSet.rules, findings: checked, summary, humanReason: null, ruleWarnings }),
     };
   }
@@ -124,6 +137,9 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     cleared: result.cleared,
     judged: true,
     configSha,
+    checked: checkedIds,
+    reviewed: modelRules.map((rule) => rule.id),
+    model: result.model,
     outcome,
   };
 }

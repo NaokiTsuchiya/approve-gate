@@ -207,7 +207,12 @@ before(async () => {
 
 test("a clean review passes the check without a comment", async () => {
   await openPullRequest(1);
-  assert.equal((await completedCheck(1)).conclusion, "success");
+  const check = await completedCheck(1);
+  assert.equal(check.conclusion, "success");
+  assert.match(
+    check.output?.summary ?? "",
+    /設定を読んだコミット: `0123456789abcdef0123456789abcdef01234567`）[\s\S]*approve-gate のバージョン: `dev`$/,
+  );
   const [created] = await githubRequests("POST", `${REPO_PATH}/check-runs`);
   assert.ok(created);
   assert.equal((JSON.parse(created.body) as { name: string }).name, "approve-gate");

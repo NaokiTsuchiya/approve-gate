@@ -54,6 +54,7 @@ test("every case reaches Claude: no machine check decides it, and the model's an
             needsHumanReason: answer === "approve" ? null : "x",
             cleared: [],
             costUsd: 0,
+            model: "claude-test",
           };
         },
       });

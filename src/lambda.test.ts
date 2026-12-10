@@ -90,6 +90,10 @@ test("the handler wires SSM secrets, the GitHub App token and Claude into the wo
     );
     assert.equal(github.checkRuns[0]?.conclusion, "success");
     assert.equal(anthropic.requests[0]?.output_config?.effort, "high");
+    assert.match(
+      github.checkRuns[0]?.output?.summary ?? "",
+      /effort `high`）\n- approve-gate のバージョン: `unknown`$/,
+    );
     assert.deepEqual(
       logs.map((l) => l.verdict ?? l.reason),
       ["approve", "already-reviewed"],
@@ -138,19 +142,25 @@ test("logs go to stdout as JSON by default", (t) => {
   });
 });
 
-test("the GitHub API URL, the rules directory and the default effort come from the environment", (t) =>
+test("the GitHub API URL, the rules directory and the default effort come from the environment, and the version from the file next to the rules", (t) =>
   withFakes(async ({ github, anthropic, ghesPaths }) => {
-    const dir = mkdtempSync(join(tmpdir(), "rules-"));
-    t.after(() => rmSync(dir, { recursive: true }));
-    mkdirSync(join(dir, "standard"));
+    const root = mkdtempSync(join(tmpdir(), "function-"));
+    t.after(() => rmSync(root, { recursive: true }));
+    const dir = join(root, "rules");
+    mkdirSync(join(dir, "standard"), { recursive: true });
     writeFileSync(
       join(dir, "standard", "only.md"),
       "---\nid: only\nseverity: human\nlocked: true\n---\n唯一のルール\n",
     );
     addPullRequest(github);
     const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    writeFileSync(join(root, "version"), "v2026.12.10.5\n");
     const handler = createHandler({ ...env, GITHUB_API_URL: GHES_API_URL, RULES_DIR: dir }, ssm, () => {});
     assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), { batchItemFailures: [] });
+    assert.match(
+      github.checkRuns[0]?.output?.summary ?? "",
+      /effort `medium`）\n- approve-gate のバージョン: `v2026\.12\.10\.5`$/,
+    );
     assert.equal(ghesPaths.length, github.requests.length);
     assert.equal(ghesPaths[0], "/app/installations/7/access_tokens");
     const [request] = anthropic.requests;

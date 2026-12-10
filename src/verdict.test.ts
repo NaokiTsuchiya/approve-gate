@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Rule } from "./rules.ts";
 import {
+  auditLines,
   COMMENT_MARKER,
   changedLines,
   commentBody,
@@ -11,6 +12,7 @@ import {
   humanOutcome,
   observed,
   shouldComment,
+  withAudit,
 } from "./verdict.ts";
 
 const rules: Rule[] = [
@@ -167,5 +169,37 @@ test("observed keeps the verdict and findings but concludes neutral and says why
     summary:
       "observe モードなので、人に委ねるの判定を記録しただけで、承認も人への引き渡しもしていない（`.github/approve-gate.yml` の `mode`）。\n\n理由",
     annotations: [],
+  });
+});
+
+test("the audit record names the commit, the base and its config, the rules looked at, the model and the gate version", () => {
+  const audit = {
+    headSha: "h1",
+    baseRef: "main",
+    configSha: "c1",
+    checked: ["a", "b"],
+    reviewed: ["c"],
+    model: "claude-x",
+    effort: "medium",
+    version: "v1",
+  };
+  assert.deepEqual(auditLines(audit), [
+    "- 判定したコミット: `h1`",
+    "- base: `main`（設定を読んだコミット: `c1`）",
+    "- 機械のチェックで見たルール: `a`, `b`",
+    "- Claude が見たルール: `c`（`claude-x`、effort `medium`）",
+    "- approve-gate のバージョン: `v1`",
+  ]);
+  assert.deepEqual(auditLines({ ...audit, configSha: null, checked: [], reviewed: [], model: null }), [
+    "- 判定したコミット: `h1`",
+    "- base: `main`（設定は読んでいない）",
+    "- 機械のチェックで見たルール: なし",
+    "- Claude が見たルール: なし（Claude は呼んでいない）",
+    "- approve-gate のバージョン: `v1`",
+  ]);
+  const outcome = humanOutcome("理由");
+  assert.deepEqual(withAudit(outcome, audit), {
+    ...outcome,
+    summary: ["理由", "", "### 判定の記録", ...auditLines(audit)].join("\n"),
   });
 });
