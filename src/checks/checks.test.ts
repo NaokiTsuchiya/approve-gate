@@ -55,6 +55,38 @@ test("changed-paths matches globs on new and previous names", () => {
   );
 });
 
+test("changed-paths with except hits what lies outside the list, including dotfiles and the old name of a rename", () => {
+  const files: ChangedFile[] = [
+    { filename: "pnpm-lock.yaml", additions: 1, deletions: 1 },
+    { filename: "packages/a/package.json", additions: 1, deletions: 1 },
+    { filename: ".github/workflows/ci.yml", additions: 1, deletions: 0 },
+    { filename: "src/a.ts", additions: 1, deletions: 0 },
+    { filename: "package.json", previous_filename: "src/old.json", additions: 0, deletions: 0 },
+  ];
+  const outside = runChecks(
+    [rule("changed-paths", { except: ["pnpm-lock.yaml", "package.json", "**/package.json"] })],
+    context(files),
+  );
+  assert.deepEqual(
+    outside.map((f) => [f.path, f.message]),
+    [
+      [".github/workflows/ci.yml", ".github/workflows/ci.yml を変えている"],
+      ["src/a.ts", "src/a.ts を変えている"],
+      ["package.json", "src/old.json を変えている"],
+    ],
+  );
+
+  const both = runChecks([rule("changed-paths", { paths: ["src/**"], except: ["src/old.json"] })], context(files));
+  assert.deepEqual(
+    both.map((f) => f.path),
+    ["src/a.ts"],
+  );
+
+  assert.throws(() => parseCheck("changed-paths", {}), /paths か except のどちらかを指定する/);
+  assert.throws(() => parseCheck("changed-paths", { message: "m" }), /paths か except のどちらかを指定する/);
+  assert.throws(() => parseCheck("changed-paths", { except: [] }), /except/);
+});
+
 test("added-pattern reports matching added lines, optionally only in some paths", () => {
   const files: ChangedFile[] = [
     { filename: "a.ts", additions: 2, deletions: 0, patch: "@@ -0,0 +1,2 @@\n+ok\n+AKIAIOSFODNN7EXAMPLE" },

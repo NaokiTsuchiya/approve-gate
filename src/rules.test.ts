@@ -83,6 +83,42 @@ test("parseRuleFile reads a check and validates its params", () => {
   assert.throws(() => parseRuleFile("---\nid: size\nseverity: human\ncheck: max-changed-lines\n---\n"), /with/);
 });
 
+test("rules can carry a when condition; a bad one fails a standard rule and leaves a repository rule unconditional", () => {
+  const parsed = parseRuleFile("---\nid: bots\nseverity: human\nwhen:\n  types: [Bot]\n---\n");
+  assert.deepEqual(parsed.when, { types: ["Bot"] });
+  assert.equal("when" in parseRuleFile("---\nid: all\nseverity: human\n---\n"), false);
+  assert.throws(() => parseRuleFile("---\nid: bots\nseverity: human\nwhen: {}\n---\n"), /when が不正/);
+
+  const { config, warnings } = parseRepoConfig(
+    [
+      "rules:",
+      "  - id: scoped",
+      "    severity: human",
+      "    description: d",
+      "    when:",
+      "      logins: ['renovate[bot]']",
+      "  - id: typo",
+      "    severity: human",
+      "    description: d",
+      "    when:",
+      "      login: ['renovate[bot]']",
+      "  - id: plain",
+      "    severity: human",
+      "    description: d",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    config.rules.map((rule) => [rule.id, rule.when, "when" in rule]),
+    [
+      ["scoped", { logins: ["renovate[bot]"] }, true],
+      ["typo", undefined, false],
+      ["plain", undefined, false],
+    ],
+  );
+  assert.equal(warnings.length, 1);
+  assert.match(String(warnings[0]), /^rules\.typo: when が不正（.*）。条件なしで、すべての PR に適用する$/);
+});
+
 test("repository check rules with bad params are dropped with a warning", () => {
   const { config, warnings } = parseRepoConfig(
     "rules:\n  - id: m\n    severity: human\n    check: changed-paths\n    with: {}\n",

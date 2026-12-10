@@ -179,6 +179,7 @@ test("the audit record names the commit, the base and its config, the rules look
     configSha: "c1",
     checked: ["a", "b"],
     reviewed: ["c"],
+    skipped: [],
     model: "claude-x",
     effort: "medium",
     version: "v1",
@@ -195,6 +196,14 @@ test("the audit record names the commit, the base and its config, the rules look
     "- base: `main`（設定は読んでいない）",
     "- 機械のチェックで見たルール: なし",
     "- Claude が見たルール: なし（Claude は呼んでいない）",
+    "- approve-gate のバージョン: `v1`",
+  ]);
+  assert.deepEqual(auditLines({ ...audit, skipped: ["d", "e"] }), [
+    "- 判定したコミット: `h1`",
+    "- base: `main`（設定を読んだコミット: `c1`）",
+    "- 機械のチェックで見たルール: `a`, `b`",
+    "- Claude が見たルール: `c`（`claude-x`、effort `medium`）",
+    "- 条件（when）に合わないので見なかったルール: `d`, `e`",
     "- approve-gate のバージョン: `v1`",
   ]);
   const outcome = humanOutcome("理由");

@@ -141,6 +141,7 @@ test("draft PRs are not reviewed", async () => {
     configSha: null,
     checked: [],
     reviewed: [],
+    skipped: [],
     model: null,
     outcome: {
       verdict: "needs_human",
@@ -210,6 +211,58 @@ test("the result records which rules the checks and Claude looked at, and the mo
   assert.deepEqual([handed.checked, handed.reviewed, handed.model], [machine, [], null]);
 });
 
+test("rules whose when does not hold are left out of the checks, the model and the verdict, and are recorded", async () => {
+  const config = [
+    "rules:",
+    "  - id: bot-scope",
+    "    severity: human",
+    "    when:",
+    "      types: [Bot]",
+    "    check: changed-paths",
+    "    with:",
+    "      except: [pnpm-lock.yaml]",
+    "  - id: bot-notes",
+    "    severity: human",
+    "    description: Bot の PR は説明を見る",
+    "    when:",
+    "      types: [Bot]",
+  ].join("\n");
+  const human = setup({ config });
+  const byHuman = await runGate("o/r", human.pr, human.deps);
+  assert.equal(byHuman.outcome.verdict, "approve");
+  assert.deepEqual(byHuman.skipped, ["bot-scope", "bot-notes"]);
+  assert.equal(byHuman.checked.includes("bot-scope"), false);
+  assert.deepEqual(human.calls.reviewedRules, ["s"]);
+
+  const bot = setup({ config, pr: { user: { login: "renovate[bot]", type: "Bot" } } });
+  const byBot = await runGate("o/r", bot.pr, bot.deps);
+  assert.equal(byBot.outcome.verdict, "needs_human");
+  assert.deepEqual(byBot.rules, ["bot-scope"]);
+  assert.deepEqual(byBot.skipped, []);
+  assert.equal(byBot.checked.includes("bot-scope"), true);
+
+  const lockfile = setup({
+    config,
+    pr: { user: { login: "renovate[bot]", type: "Bot" } },
+    changed: [{ filename: "pnpm-lock.yaml", additions: 1, deletions: 1, patch: "+x" }],
+  });
+  const inScope = await runGate("o/r", lockfile.pr, lockfile.deps);
+  assert.equal(inScope.outcome.verdict, "approve");
+  assert.deepEqual(lockfile.calls.reviewedRules, ["s", "bot-notes"]);
+});
+
+test("when every rule is left out by its when, the PR goes to a human", async () => {
+  const only: Rule[] = [
+    { id: "bots", title: "B", severity: "human", locked: true, body: "", source: "standard", when: { types: ["Bot"] } },
+  ];
+  const { pr, deps, calls } = setup({ standardRules: () => only });
+  const result = await runGate("o/r", pr, deps);
+  assert.equal(result.outcome.verdict, "needs_human");
+  assert.match(result.outcome.summary, /有効なルールが 1 つもない/);
+  assert.deepEqual([result.skipped, result.checked, result.reviewed], [["bots"], [], []]);
+  assert.equal(calls.review, 0);
+});
+
 test("warning checks do not stop the model and are reported", async () => {
   const { pr, deps, calls } = setup({
     changed: [{ filename: "a.ts", additions: 1, deletions: 0, patch: "@@ -1,0 +1 @@\n+// TODO" }],
@@ -275,6 +328,7 @@ test("a PR with no rule at all goes to a human", async () => {
     configSha: "tip-of-base",
     checked: [],
     reviewed: [],
+    skipped: [],
     model: null,
     outcome: {
       verdict: "needs_human",

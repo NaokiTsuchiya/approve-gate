@@ -48,7 +48,7 @@ with:
 
 | チェッカー | `with` | 反している条件 |
 |---|---|---|
-| `changed-paths` | `paths`（glob の配列）、`message` | glob に合うファイルを変えている（リネーム元も見る） |
+| `changed-paths` | `paths`（glob の配列）、`except`（対象から外す glob の配列）、`message`。`paths` か `except` のどちらかは要る | `paths` に合い、`except` に合わないファイルを変えている（リネーム元も見る）。`paths` を省くとすべてのファイルが対象になるので、`except` だけを書くと「一覧の外を変えたら当たる」ルールになる。glob の `*` と `**` は `.` で始まる名前に合わないので、すべてのファイルを指すときは `paths: ["**"]` ではなく `paths` を省く |
 | `added-pattern` | `patterns`（正規表現の配列）、`paths`（絞り込み）、`message` | 追加した行が正規表現に合う。行ごとに annotation を付ける |
 | `max-changed-lines` | `max` | 追加と削除の行数の合計が `max` を超える |
 | `complete-diff` | なし | GitHub が差分の本文（`patch`）を返さなかったファイルがある（行数が 0 のバイナリなどは除く）、または変更したファイルが一覧の上限（3000 件）を超えた |
@@ -106,7 +106,26 @@ rules:
     with:
       branches: ["claude/**"]
       logins: ["devin-ai-integration[bot]", "copilot-swe-agent[bot]"]
+  - id: renovate-scope
+    title: Renovate の PR は依存の定義だけを変える
+    severity: human
+    when:
+      logins: ["renovate[bot]"]
+    check: changed-paths
+    with:
+      except: ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".mise.toml"]
 ```
+
+ルールに `when` を書くと、条件に合う PR だけにそのルールを適用する。機械のチェックのルールにも Claude の判定のルールにも書ける。合わない PR では、そのルールは確かめず、check run の判定の記録に「見なかったルール」として残す。
+
+| `when` のキー | 条件 |
+|---|---|
+| `logins` | 作者の login が一覧のどれか（大文字小文字を区別しない） |
+| `types` | 作者の種類が一覧のどれか（`User` / `Bot` / `Organization`） |
+| `branches` | head のブランチが glob のどれかに合う |
+| `paths` | 変えたファイル（リネーム元を含む）のどれかが glob のどれかに合う |
+
+書いたキーのすべてに合うときだけ適用する（`author` チェッカーの「どれか 1 つ」とは逆）。`when` が不正なときは、警告を出して条件なしで適用する（ルールが黙って消えないようにするため）。head のブランチ名は PR の作者が決められるので、`branches` で人に委ねるルールを絞ると、作者はブランチ名を変えてそのルールを外せる。標準ルールの `when` は `override` では変えられない。
 
 `override` では `severity` と、機械のチェックの `with`（指定したキーだけ上書き）を変えられる。`locked: true` の標準ルールは `disable` も `override` もできない（無視して check run に警告を出す）。標準ルールと同じ `id` のルールは足せない。
 

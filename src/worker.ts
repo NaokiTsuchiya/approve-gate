@@ -146,6 +146,7 @@ const STOPPED: GateResult = {
   configSha: null,
   checked: [],
   reviewed: [],
+  skipped: [],
   model: null,
   outcome: humanOutcome("gate を止めているので判定していない（kill switch）。人がレビューする。"),
 };
@@ -183,6 +184,7 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
       configSha: result.configSha,
       checked: result.checked,
       reviewed: result.reviewed,
+      skipped: result.skipped,
       model: result.model,
       effort: deps.effort,
       version: deps.version,

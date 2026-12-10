@@ -3,6 +3,7 @@ import { isFork, type PullRequest } from "./github.ts";
 import type { PullRequestContext, ReviewResult } from "./review.ts";
 import { type Mode, mergeRules, parseRepoConfig, type Rule } from "./rules.ts";
 import { type ChangedFile, decide, type Finding, GATE_CONFIG_PATH, type Outcome } from "./verdict.ts";
+import { applies } from "./when.ts";
 
 export interface GateDeps {
   files(): Promise<ChangedFile[]>;
@@ -23,6 +24,7 @@ export interface GateResult {
   configSha: string | null;
   checked: string[];
   reviewed: string[];
+  skipped: string[];
   model: string | null;
 }
 
@@ -39,6 +41,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       configSha: null,
       checked: [],
       reviewed: [],
+      skipped: [],
       model: null,
       outcome: {
         verdict: "needs_human",
@@ -60,27 +63,6 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
   }
   const ruleSet = mergeRules(standard, config);
   const ruleWarnings = [...warnings, ...ruleSet.warnings];
-  if (ruleSet.rules.length === 0) {
-    return {
-      costUsd: 0,
-      mode: config.mode,
-      rules: [],
-      cleared: [],
-      judged: true,
-      configSha,
-      checked: [],
-      reviewed: [],
-      model: null,
-      outcome: decide({
-        rules: ruleSet.rules,
-        findings: [],
-        summary: "判定していない。",
-        humanReason: "有効なルールが 1 つもないので、承認してよいかを確かめられない",
-        ruleWarnings,
-      }),
-    };
-  }
-  const severityOf = new Map(ruleSet.rules.map((rule) => [rule.id, rule.severity]));
 
   const context: PullRequestContext = {
     repository,
@@ -98,10 +80,35 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     sharedWith: await deps.sharedWith(),
   };
 
-  const checked = runChecks(ruleSet.rules, context);
+  const rules = ruleSet.rules.filter((rule) => applies(rule.when, context));
+  const skipped = ruleSet.rules.filter((rule) => !rules.includes(rule)).map((rule) => rule.id);
+  if (rules.length === 0) {
+    return {
+      costUsd: 0,
+      mode: config.mode,
+      rules: [],
+      cleared: [],
+      judged: true,
+      configSha,
+      checked: [],
+      reviewed: [],
+      skipped,
+      model: null,
+      outcome: decide({
+        rules,
+        findings: [],
+        summary: "判定していない。",
+        humanReason: "有効なルールが 1 つもないので、承認してよいかを確かめられない",
+        ruleWarnings,
+      }),
+    };
+  }
+  const severityOf = new Map(rules.map((rule) => [rule.id, rule.severity]));
+
+  const checked = runChecks(rules, context);
   const decisive = checked.some((f) => severityOf.get(f.rule_id) !== "warning");
-  const modelRules = ruleSet.rules.filter((rule) => !rule.check);
-  const checkedIds = ruleSet.rules.filter((rule) => rule.check).map((rule) => rule.id);
+  const modelRules = rules.filter((rule) => !rule.check);
+  const checkedIds = rules.filter((rule) => rule.check).map((rule) => rule.id);
 
   if (decisive || modelRules.length === 0) {
     const summary = decisive
@@ -116,15 +123,16 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       configSha,
       checked: checkedIds,
       reviewed: [],
+      skipped,
       model: null,
-      outcome: decide({ rules: ruleSet.rules, findings: checked, summary, humanReason: null, ruleWarnings }),
+      outcome: decide({ rules, findings: checked, summary, humanReason: null, ruleWarnings }),
     };
   }
 
   const result = await deps.review(modelRules, context);
   const findings = [...checked, ...result.findings.map((f) => ({ ...f, source: "model" as const }))];
   const outcome = decide({
-    rules: ruleSet.rules,
+    rules,
     findings,
     summary: result.summary,
     humanReason: result.needsHumanReason,
@@ -139,6 +147,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     configSha,
     checked: checkedIds,
     reviewed: modelRules.map((rule) => rule.id),
+    skipped,
     model: result.model,
     outcome,
   };

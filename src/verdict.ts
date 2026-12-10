@@ -136,6 +136,7 @@ export interface Audit {
   configSha: string | null;
   checked: string[];
   reviewed: string[];
+  skipped: string[];
   model: string | null;
   effort: string;
   version: string;
@@ -152,6 +153,7 @@ export function auditLines(audit: Audit): string[] {
     `- base: ${code(audit.baseRef)}（${config}）`,
     `- 機械のチェックで見たルール: ${ids(audit.checked)}`,
     `- Claude が見たルール: ${ids(audit.reviewed)}${reviewer}`,
+    ...(audit.skipped.length > 0 ? [`- 条件（when）に合わないので見なかったルール: ${ids(audit.skipped)}`] : []),
     `- approve-gate のバージョン: ${code(audit.version)}`,
   ];
 }

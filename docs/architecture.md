@@ -28,7 +28,7 @@ flowchart TD
 4. check run を「実行中」で作る。前の試行が実行中のまま残した check run があれば、それを引き継ぐ
 5. kill switch（AppConfig の feature flag）を読む。`stop_gate` なら Claude を呼ばずに人に委ねる（10 へ）
 6. base ブランチの先端のコミットを引き、設定 `.github/approve-gate.yml` を**そのコミット**から読んで、標準ルールと合成する。PR の `base.sha` は base ブランチが進んでも追随しないので使わない
-7. draft なら、判定せずに `neutral` で終える
+7. draft なら、判定せずに `neutral` で終える。`when` の条件に合わないルールは、ここで外す
 8. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分が読めるか、差分の大きさ、gate の設定や CI の定義の変更、形の決まった秘密値、見えない文字、バイナリやサブモジュール、ラベル、作者や fork、head のコミットをほかの PR と共有していないかなど）
 9. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する。残りのルール（`check` なし）と差分を Claude に渡し、ルールの 1 つずつについて、反しているかどうかと、反している箇所を返させる
 10. 両方の結果をまとめて判定する。observe モード（リポジトリの `mode`、または kill switch の `observe_all`）なら結論を `neutral` に変える
@@ -170,6 +170,7 @@ Claude の応答を待つ間に push されると、古いコミットのジョ�
 | `src/checks/` | 機械のチェッカー（1 ファイル 1 チェッカー、`index.ts` に登録） |
 | `evals/injection/` / `evals/rules/` / `scripts/eval/` | プロンプトインジェクションの評価セット、ルールそのものの評価セット（当たるべき例と承認すべき例）、本物の Claude API で回す `pnpm run eval` |
 | `src/rules.ts` / `src/standard-rules.ts` | ルールの読み込みと合成 |
+| `src/when.ts` | ルールの適用条件（`when`）の検証と判定 |
 | `src/review.ts` | Claude へのプロンプトと、構造化された応答 |
 | `src/verdict.ts` | 結論の決定、annotation とコメントの本文、判定の記録 |
 | `src/version.ts` | ビルドが zip に入れる `version` ファイルの読み込み |
