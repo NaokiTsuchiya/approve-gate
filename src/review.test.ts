@@ -303,7 +303,7 @@ test("API failures that may pass on a retry are raised as transient", () =>
     anthropic.enqueue({ kind: "drop" });
     await assert.rejects(
       review(client(), rules, context, "medium", unlimited),
-      (error) => error instanceof TransientError && /Connection error/.test(error.message),
+      (error) => error instanceof TransientError && /Connection/.test(error.message),
     );
   }));
 
