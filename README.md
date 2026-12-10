@@ -53,14 +53,14 @@ with:
 | `max-changed-lines` | `max` | 追加と削除の行数の合計が `max` を超える |
 | `complete-diff` | なし | GitHub が差分の本文（`patch`）を返さなかったファイルがある（行数が 0 のバイナリなどは除く）、または変更したファイルが一覧の上限（3000 件）を超えた |
 | `unreadable-change` | `allow`（対象から外す glob の配列、省略可） | 差分に中身が出ない変更がある。バイナリの追加や差し替え、モードだけの変更（`patch` がなく行数が 0。リネームだけ・削除・空のファイルの追加は除く）、サブモジュールの指すコミットの変更 |
-| `labels` | `names`（ラベル名の配列）、`message` | PR に一覧のラベルが付いている |
+| `labels` | `names`（ラベル名の配列）、`sticky`（`true` にすると、作者以外が付けたラベルを作者や Bot が外しても、付いているものとして扱う。既定は `false`）、`message` | PR に一覧のラベルが付いている |
 | `shared-head` | なし | 同じコミットを head にする open な PR がほかにある |
 | `author` | `logins`（作者の login、大文字小文字を区別しない）、`types`（`User` / `Bot` / `Organization`）、`fork`（`true`）、`branches`（head のブランチの glob）、`message` | どれか 1 つの条件に合う。1 つ以上を指定する |
 
 標準ルールのうち、人に委ねる条件を機械で決めるもの:
 
 - `complete-diff`（locked）: 読めない差分は確かめようがないので人に委ねる
-- `human-requested`（locked）: `approve-gate/human` のラベルが付いている。作者やレビュアーが人のレビューを頼むのに使う
+- `human-requested`（locked）: `approve-gate/human` のラベルが付いている。作者やレビュアーが人のレビューを頼むのに使う。作者以外が付けたラベルは、PR の作者や Bot が外しても効き続ける（PR のラベルの履歴を読む）。取り消せるのは作者以外の人で、ラベルが残っていれば外し、すでに外されていれば付けてから外す。作者が自分で付けたラベルは作者が外せる
 - `shared-head`（locked）: 同じコミットを head にする open な PR がほかにある。check run は PR ではなくコミットに付くので、片方の判定がもう片方の required check も満たしてしまう。どの PR も人に委ね、片方を閉じてから Re-run する
 - `fork-pr`: fork からの PR。`disable` で外せる
 - `ci-definition-change`: `.github/workflows/**`・`.github/actions/**`・`CODEOWNERS` を変えている。秘密値と権限を持って動く場所なので、Claude の判定だけに頼らない。`disable` で外せる
@@ -169,7 +169,7 @@ API の利用額の上限は Anthropic 側（前払いのクレジットと Cons
 
 配信が届かずに check run が付かないときは、`approve-gate` で始まるラベルを付けて外すと判定し直す。
 
-App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss、open な PR の一覧)、Contents (read)。購読するイベント: Pull request、Check run。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`・base ブランチを付け替えた `edited`（タイトルや本文だけの `edited` では判定しない）。マージされた `closed` はログに残すだけ。
+App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss、open な PR の一覧、PR のラベルの履歴)、Contents (read)。購読するイベント: Pull request、Check run。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`・base ブランチを付け替えた `edited`（タイトルや本文だけの `edited` では判定しない）。マージされた `closed` はログに残すだけ。
 
 ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`skipped`・`error`・`retry`・`stale`・`dismissed`・`merged` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
 

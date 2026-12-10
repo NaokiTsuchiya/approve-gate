@@ -27,6 +27,7 @@ for (const c of cases) {
   const result = await runGate(EVAL_REPOSITORY, c.pr, {
     files: async () => c.files,
     sharedWith: async () => [],
+    labelEvents: async () => [],
     tip: async () => "base",
     fileAt: async () => null,
     standardRules: (set) => loadStandardRules(rulesDir, set),

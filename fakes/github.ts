@@ -46,6 +46,13 @@ export interface FakeReview {
   dismissal?: string;
 }
 
+export interface FakeIssueEvent {
+  id: number;
+  event: string;
+  label?: { name: string };
+  actor: { login: string; type: string } | null;
+}
+
 export interface FakeComment {
   id: number;
   body: string;
@@ -66,6 +73,7 @@ interface FakeRepo {
   contents: Map<string, string>;
   tips: Map<string, string>;
   comments: Map<number, FakeComment[]>;
+  events: Map<number, FakeIssueEvent[]>;
   reviews: Map<number, FakeReview[]>;
 }
 
@@ -113,6 +121,7 @@ export class FakeGitHub {
         contents: new Map(),
         tips: new Map(),
         comments: new Map(),
+        events: new Map(),
         reviews: new Map(),
       };
       this.repos.set(key, repo);
@@ -141,6 +150,17 @@ export class FakeGitHub {
     list.push(created);
     this.repo(owner, name).comments.set(number, list);
     return created;
+  }
+
+  addIssueEvent(
+    owner: string,
+    name: string,
+    number: number,
+    event: Omit<FakeIssueEvent, "id"> & { id?: number },
+  ): void {
+    const list = this.repo(owner, name).events.get(number) ?? [];
+    list.push({ id: this.nextId++, ...event });
+    this.repo(owner, name).events.set(number, list);
   }
 
   comments(owner: string, name: string, number: number): FakeComment[] {
@@ -373,6 +393,11 @@ export class FakeGitHub {
         review.dismissal = input.message;
         return json(review);
       },
+    },
+    {
+      method: "GET",
+      pattern: /^\/issues\/(\d+)\/events$/,
+      handle: (m, { repo, url }) => json(this.page(repo.events.get(Number(m[1])) ?? [], url)),
     },
     {
       method: "GET",

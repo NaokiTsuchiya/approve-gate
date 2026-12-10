@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { LabelEvent } from "./checks/checker.ts";
 import type { CheckRun, Job } from "./delivery.ts";
 import { TransientError } from "./errors.ts";
 import type { PullRequest } from "./github.ts";
@@ -29,6 +30,7 @@ interface FakeOptions {
   failRecheck?: boolean;
   checks?: readonly CheckRun[];
   pullsWithHead?: number[];
+  labelEvents?: LabelEvent[];
   existingComment?: number | null;
   review?: () => Promise<ReviewResult>;
   failComments?: boolean;
@@ -76,6 +78,7 @@ function setup(options: FakeOptions = {}) {
     fileAt: async () => options.config ?? null,
     checks: async () => [...(options.checks ?? [])],
     pullsWithHead: async () => options.pullsWithHead ?? [1],
+    labelEvents: async () => options.labelEvents ?? [],
     startCheck: async (_name, _headSha, externalId) => {
       events.push("start");
       started.push(externalId);
@@ -395,6 +398,31 @@ test("each verdict is logged as one structured entry", async () => {
   await processJob(job, human.deps);
   assert.deepEqual(human.logs[0]?.rules, ["s"]);
   assert.equal(human.logs[0]?.conclusion, "action_required");
+});
+
+test("the label history of the PR reaches the checks, so a label the author took off still asks for a human", async () => {
+  const request = { label: "approve-gate/human", actor: "reviewer", actorType: "User" };
+  const { deps, finished, reviewed } = setup({
+    labelEvents: [
+      { ...request, action: "labeled" },
+      { ...request, action: "unlabeled", actor: "a" },
+    ],
+  });
+  deps.standardRules = () => [
+    {
+      id: "human-requested",
+      title: "H",
+      severity: "human",
+      locked: true,
+      body: "",
+      source: "standard",
+      check: { name: "labels", params: { names: ["approve-gate/human"], sticky: true } },
+    },
+    { id: "s", title: "S", severity: "human", locked: false, body: "", source: "standard" },
+  ];
+  assert.deepEqual(await processJob(job, deps), { verdict: "needs_human", costUsd: 0 });
+  assert.match(finished[0]?.summary ?? "", /`human-requested`: ラベル approve-gate\/human は外されているが/);
+  assert.deepEqual(reviewed, []);
 });
 
 test("the kill switch stops the gate without calling the model", async () => {

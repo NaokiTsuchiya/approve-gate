@@ -77,7 +77,7 @@ approve は、同じコミットの判定し直し（Re-run・ラベル・draft 
 
 | 手段 | 範囲 | 効果 |
 |---|---|---|
-| `approve-gate/human` のラベル | PR | その PR を人に委ねる（locked のルール `human-requested`） |
+| `approve-gate/human` のラベル | PR | その PR を人に委ねる（locked のルール `human-requested`）。作者以外が付けたラベルは、PR の作者や Bot が外しても効き続ける |
 | `.github/approve-gate.yml` の `mode: observe` | リポジトリ | 判定を `neutral` で記録するだけにする |
 | kill switch（AppConfig の feature flag） | gate 全体 | `observe_all` で全リポジトリを observe に、`stop_gate` で Claude を呼ばずにすべて人に委ねる。効くまで extension の取り直しの間隔（15 秒を勧める）かかる |
 | SQS → Lambda のイベントソースマッピングを無効にする | gate 全体 | gate を動かさない。コードが壊れていても効く。check run が付かないので required なら Pending で止まる |

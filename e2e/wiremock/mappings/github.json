@@ -78,6 +78,17 @@
       }
     },
     {
+      "name": "no label events on the PR",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/repos/[^/]+/[^/]+/issues/[0-9]+/events"
+      },
+      "response": {
+        "status": 200,
+        "jsonBody": []
+      }
+    },
+    {
       "name": "no comments on the pull request",
       "request": {
         "method": "GET",

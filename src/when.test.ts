@@ -11,6 +11,7 @@ const context = (overrides: Partial<CheckContext> = {}): CheckContext => ({
   headRef: "renovate/pnpm",
   fork: false,
   labels: [],
+  labelEvents: [],
   baseRef: "main",
   files: [{ filename: "pnpm-lock.yaml", additions: 1, deletions: 1 }],
   changedFiles: 1,

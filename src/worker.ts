@@ -35,6 +35,7 @@ export type GitHubClient = Pick<
   | "fileAt"
   | "checks"
   | "pullsWithHead"
+  | "labelEvents"
   | "startCheck"
   | "finishCheck"
   | "findComment"
@@ -172,6 +173,7 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
         : await runGate(`${job.owner}/${job.repo}`, pr, {
             files: () => github.files(job.number),
             sharedWith: async () => (await github.pullsWithHead(job.headSha)).filter((n) => n !== job.number),
+            labelEvents: () => github.labelEvents(job.number),
             tip: (branch) => github.tip(branch),
             fileAt: (path, ref) => github.fileAt(path, ref),
             standardRules: deps.standardRules,

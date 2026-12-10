@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { LabelEvent } from "./checks/checker.ts";
 import { type GateDeps, runGate } from "./gate.ts";
 import type { PullRequest } from "./github.ts";
 import type { PullRequestContext } from "./review.ts";
@@ -70,6 +71,7 @@ interface Options {
   config?: string | null;
   standardRules?: GateDeps["standardRules"];
   sharedWith?: number[];
+  labelEvents?: LabelEvent[];
 }
 
 function setup(options: Options = {}) {
@@ -97,6 +99,7 @@ function setup(options: Options = {}) {
   const deps: GateDeps = {
     files: async () => options.changed ?? [{ filename: "a.ts", additions: 1, deletions: 1, patch: "+x" }],
     sharedWith: async () => options.sharedWith ?? [],
+    labelEvents: async () => options.labelEvents ?? [],
     tip: async (branch) => {
       calls.tipOf = branch;
       return "tip-of-base";
@@ -373,7 +376,8 @@ test("the PR body is passed to the model", async () => {
 });
 
 test("the author, branch, labels, fork and file count reach the checks and the model", async () => {
-  const same = setup({ pr: { labels: [{ name: "x" }, { name: "y" }], changed_files: 1 } });
+  const events: LabelEvent[] = [{ action: "labeled", label: "x", actor: "r", actorType: "User" }];
+  const same = setup({ pr: { labels: [{ name: "x" }, { name: "y" }], changed_files: 1 }, labelEvents: events });
   await runGate("o/r", same.pr, same.deps);
   const { files: _files, ...rest } = same.calls.context as PullRequestContext;
   assert.deepEqual(rest, {
@@ -386,6 +390,7 @@ test("the author, branch, labels, fork and file count reach the checks and the m
     headRef: "feature",
     fork: false,
     labels: ["x", "y"],
+    labelEvents: events,
     baseRef: "main",
     changedFiles: 1,
     sharedWith: [],

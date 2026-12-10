@@ -1,3 +1,4 @@
+import type { LabelEvent } from "./checks/checker.ts";
 import { runChecks } from "./checks/index.ts";
 import { isFork, type PullRequest } from "./github.ts";
 import type { PullRequestContext, ReviewResult } from "./review.ts";
@@ -8,6 +9,7 @@ import { applies } from "./when.ts";
 export interface GateDeps {
   files(): Promise<ChangedFile[]>;
   sharedWith(): Promise<number[]>;
+  labelEvents(): Promise<LabelEvent[]>;
   tip(branch: string): Promise<string>;
   fileAt(path: string, ref: string): Promise<string | null>;
   standardRules(set: string): Rule[] | null;
@@ -74,6 +76,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     headRef: pr.head.ref,
     fork: isFork(pr),
     labels: pr.labels.map((label) => label.name),
+    labelEvents: await deps.labelEvents(),
     baseRef: pr.base.ref,
     files: await deps.files(),
     changedFiles: pr.changed_files,

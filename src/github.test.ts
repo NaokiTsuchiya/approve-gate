@@ -123,6 +123,39 @@ test("tip refuses anything that is not a commit sha, so a bad reply is not read 
     }
   }));
 
+test("labelEvents lists who put on and took off which label, oldest first, across pages", () =>
+  withFakes(async ({ github: fake }) => {
+    const github = new GitHub("tok", "o", "r");
+    assert.deepEqual(await github.labelEvents(3), []);
+    fake.addIssueEvent("o", "r", 3, {
+      id: 9000,
+      event: "unlabeled",
+      label: { name: "h" },
+      actor: { login: "a", type: "User" },
+    });
+    fake.addIssueEvent("o", "r", 3, {
+      id: 10,
+      event: "labeled",
+      label: { name: "h" },
+      actor: { login: "r", type: "User" },
+    });
+    fake.addIssueEvent("o", "r", 3, { event: "assigned", actor: { login: "r", type: "User" } });
+    fake.addIssueEvent("o", "r", 3, { event: "pinned", label: { name: "h" }, actor: { login: "r", type: "User" } });
+    fake.addIssueEvent("o", "r", 3, { event: "labeled", actor: { login: "r", type: "User" } });
+    for (let i = 0; i < 100; i++) fake.addIssueEvent("o", "r", 3, { event: "renamed", actor: null });
+    fake.addIssueEvent("o", "r", 3, { id: 9500, event: "labeled", label: { name: "h" }, actor: null });
+    fake.addIssueEvent("o", "r", 4, { event: "labeled", label: { name: "other-pr" }, actor: null });
+    assert.deepEqual(await github.labelEvents(3), [
+      { action: "labeled", label: "h", actor: "r", actorType: "User" },
+      { action: "unlabeled", label: "h", actor: "a", actorType: "User" },
+      { action: "labeled", label: "h", actor: null, actorType: null },
+    ]);
+    assert.deepEqual(
+      fake.requests.slice(1).map((request) => request.path),
+      ["/repos/o/r/issues/3/events?per_page=100&page=1", "/repos/o/r/issues/3/events?per_page=100&page=2"],
+    );
+  }));
+
 test("check runs: create, list by name and app, finish in chunks of 50", () =>
   withFakes(async ({ github: fake }) => {
     const github = new GitHub("tok", "o", "r");
