@@ -3,9 +3,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { type Imports, importsOf, mutationTargets, runsE2e, SMOKE_TARGET } from "./changes.ts";
 
-test("without a list of changed files, every job runs", () => {
+test("without a list of changed files, the e2e runs", () => {
   assert.equal(runsE2e(null), true);
-  assert.equal(mutationTargets(null, new Map()), null);
 });
 
 test("the e2e runs for code, settings and files it does not know", () => {
@@ -202,6 +201,7 @@ test("changes to how mutation testing runs try it on one small module", () => {
   for (const file of [
     ".mise.toml",
     "pnpm-workspace.yaml",
+    "stryker.config.json",
     ".github/workflows/ci.yml",
     "scripts/ci/mutation.ts",
     "scripts/ci/select-jobs.ts",
@@ -211,17 +211,16 @@ test("changes to how mutation testing runs try it on one small module", () => {
   assert.deepEqual(mutationTargets(["src/z.ts", ".mise.toml"], graph), ["src/handler.ts", "src/z.ts"]);
 });
 
-test("settings, dependencies, rules and unknown files run everything", () => {
+test("dependencies, settings, rules, deleted tests and unknown files mutate nothing by themselves", () => {
   for (const file of [
     "package.json",
     "pnpm-lock.yaml",
     "tsconfig.json",
-    "stryker.config.json",
     "rules/standard/no-secrets.md",
     "src/README.md",
     "src/gone.test.ts",
     "fakes/README.md",
   ]) {
-    assert.equal(mutationTargets(["src/z.ts", file], graph), null, file);
+    assert.deepEqual(mutationTargets(["src/z.ts", file], graph), ["src/z.ts"], file);
   }
 });
