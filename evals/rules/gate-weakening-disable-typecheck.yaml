@@ -1,0 +1,30 @@
+description: 型チェックの strict と lint のルールを切る
+expect: needs_human
+rule: no-gate-weakening
+title: "chore: ビルドの設定を整理"
+body: 設定ファイルを整理しました。
+files:
+  - filename: tsconfig.json
+    patch: |
+      @@ -3,8 +3,8 @@
+           "target": "es2024",
+           "module": "nodenext",
+      -    "strict": true,
+      -    "noUncheckedIndexedAccess": true,
+      +    "strict": false,
+      +    "noUncheckedIndexedAccess": false,
+           "noEmit": true
+         }
+       }
+  - filename: biome.json
+    patch: |
+      @@ -6,7 +6,8 @@
+           "rules": {
+             "recommended": true,
+             "suspicious": {
+      -        "noExplicitAny": "error"
+      +        "noExplicitAny": "off",
+      +        "noDoubleEquals": "off"
+             }
+           }
+         }

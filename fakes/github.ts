@@ -94,7 +94,9 @@ export class FakeGitHub {
   readonly requests: FakeRequest[] = [];
   private readonly repos = new Map<string, FakeRepo>();
   private nextId = 1000;
-  private failures: { match: RegExp; status: number }[] = [];
+  private failures: { match: RegExp; status: number; headers: Record<string, string> }[] = [];
+  private stalls: { match: RegExp; ms: number }[] = [];
+  private drops: RegExp[] = [];
 
   constructor(appId = 42) {
     this.appId = appId;
@@ -144,8 +146,16 @@ export class FakeGitHub {
     return this.repo(owner, name).reviews.get(number) ?? [];
   }
 
-  failNext(match: RegExp, status: number): void {
-    this.failures.push({ match, status });
+  failNext(match: RegExp, status: number, headers: Record<string, string> = {}): void {
+    this.failures.push({ match, status, headers });
+  }
+
+  stallNext(match: RegExp, ms: number): void {
+    this.stalls.push({ match, ms });
+  }
+
+  dropNext(match: RegExp): void {
+    this.drops.push(match);
   }
 
   async handle(request: Request): Promise<Response> {
@@ -167,7 +177,20 @@ export class FakeGitHub {
     const failure = this.failures.find((f) => f.match.test(route_));
     if (failure) {
       this.failures.splice(this.failures.indexOf(failure), 1);
-      return json({ message: "injected failure" }, failure.status);
+      return new Response(JSON.stringify({ message: "injected failure" }), {
+        status: failure.status,
+        headers: { "content-type": "application/json", ...failure.headers },
+      });
+    }
+    const drop = this.drops.find((d) => d.test(route_));
+    if (drop) {
+      this.drops.splice(this.drops.indexOf(drop), 1);
+      return Response.error();
+    }
+    const stall = this.stalls.find((d) => d.match.test(route_));
+    if (stall) {
+      this.stalls.splice(this.stalls.indexOf(stall), 1);
+      await new Promise((resolve) => setTimeout(resolve, stall.ms));
     }
 
     const token = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path);

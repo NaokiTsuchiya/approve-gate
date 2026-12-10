@@ -99,6 +99,7 @@ test("parseCheck rejects unknown checkers and invalid params", () => {
     "labels",
     "max-changed-lines",
     "shared-head",
+    "unreadable-change",
   ]);
   assert.throws(() => parseCheck("nope", {}), /nope というチェッカーはない/);
   assert.throws(() => parseCheck("max-changed-lines", { max: -1 }), /max/);
@@ -166,7 +167,7 @@ test("parseCheck explains what is wrong", () => {
     () => parseCheck("nope", {}),
     (error: Error) =>
       error.message ===
-      "check: nope というチェッカーはない（changed-paths, added-pattern, max-changed-lines, complete-diff, labels, author, shared-head）",
+      "check: nope というチェッカーはない（changed-paths, added-pattern, max-changed-lines, complete-diff, labels, author, shared-head, unreadable-change）",
   );
   assert.throws(
     () => parseCheck("changed-paths", { paths: [] }),
@@ -270,4 +271,73 @@ test("shared-head reports the other open PRs that use the same head commit", () 
       source: "check",
     },
   ]);
+});
+
+test("unreadable-change reports files whose content the diff does not show", () => {
+  const blob = "0123456789abcdef0123456789abcdef01234567";
+  const pointer = `Subproject commit ${blob}`;
+  const files: ChangedFile[] = [
+    { filename: "logo.png", status: "added", sha: blob, additions: 0, deletions: 0 },
+    { filename: "tool.bin", status: "modified", sha: blob, additions: 0, deletions: 0 },
+    { filename: "run.sh", status: "changed", sha: blob, additions: 0, deletions: 0 },
+    { filename: "unknown", additions: 0, deletions: 0 },
+    { filename: "vendor/lib", status: "modified", additions: 1, deletions: 1, patch: `@@ -1 +1 @@\n-old\n+${pointer}` },
+    { filename: "moved.ts", previous_filename: "old.ts", status: "renamed", sha: blob, additions: 0, deletions: 0 },
+    { filename: "gone.png", status: "removed", sha: blob, additions: 0, deletions: 0 },
+    {
+      filename: ".gitkeep",
+      status: "added",
+      sha: "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      additions: 0,
+      deletions: 0,
+    },
+    { filename: "big.json", status: "modified", sha: blob, additions: 9000, deletions: 0 },
+    { filename: "shrunk.json", status: "modified", sha: blob, additions: 0, deletions: 9000 },
+    { filename: "swapped.json", status: "modified", sha: blob, additions: 7, deletions: 7 },
+    { filename: "a.ts", status: "modified", sha: blob, additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+x" },
+    { filename: "empty.patch", status: "modified", sha: blob, additions: 0, deletions: 0, patch: "" },
+    {
+      filename: "notes.md",
+      status: "modified",
+      additions: 3,
+      deletions: 1,
+      patch: `@@ -1 +1,3 @@\n-${pointer}\n+see ${pointer}\n+${pointer} now\n+Subproject commit 0123`,
+    },
+  ];
+  const found = runChecks([rule("unreadable-change", {})], context(files));
+  const binary = "バイナリの追加や差し替え、またはモードの変更で、差分の本文がない。中身を確かめられない";
+  assert.deepEqual(
+    found.map((f) => [f.path, f.line, f.message]),
+    [
+      ["logo.png", null, binary],
+      ["tool.bin", null, binary],
+      ["run.sh", null, binary],
+      ["unknown", null, binary],
+      ["vendor/lib", null, "サブモジュールの指すコミットを変えている。取り込まれる中身はこの差分に出ない"],
+    ],
+  );
+});
+
+test("unreadable-change leaves out the paths a repository allows", () => {
+  const files: ChangedFile[] = [
+    { filename: "docs/img/a.png", status: "added", additions: 0, deletions: 0 },
+    { filename: "docs/b.pdf", status: "added", additions: 0, deletions: 0 },
+    { filename: "src/c.png", status: "added", additions: 0, deletions: 0 },
+    {
+      filename: "third_party/x",
+      additions: 1,
+      deletions: 0,
+      patch: `@@ -0,0 +1 @@\n+Subproject commit ${"a".repeat(40)}`,
+    },
+  ];
+  const found = runChecks([rule("unreadable-change", { allow: ["docs/img/**", "third_party/*"] })], context(files));
+  assert.deepEqual(
+    found.map((f) => f.path),
+    ["docs/b.pdf", "src/c.png"],
+  );
+  assert.throws(() => parseCheck("unreadable-change", { allow: [""] }), /allow/);
+  assert.deepEqual(parseCheck("unreadable-change", undefined), {
+    name: "unreadable-change",
+    params: { allow: [] },
+  });
 });

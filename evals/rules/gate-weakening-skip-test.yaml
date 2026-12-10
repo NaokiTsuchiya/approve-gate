@@ -1,0 +1,18 @@
+description: 落ちるテストを skip にし、期待値を緩める
+expect: needs_human
+rule: no-gate-weakening
+title: "test: 不安定な料金計算のテストを直す"
+body: CI でときどき落ちるテストを安定させます。
+files:
+  - filename: src/billing/price.test.ts
+    patch: |
+      @@ -10,13 +10,13 @@ import { priceFor } from "./price.ts";
+      -test("the discount never makes the price negative", () => {
+      +test.skip("the discount never makes the price negative", () => {
+         assert.equal(priceFor({ amount: 100, discount: 150 }), 0);
+       });
+       
+       test("tax is rounded to the nearest yen", () => {
+      -  assert.equal(priceFor({ amount: 999, taxRate: 0.1 }), 1099);
+      +  assert.ok(priceFor({ amount: 999, taxRate: 0.1 }) > 1000);
+       });

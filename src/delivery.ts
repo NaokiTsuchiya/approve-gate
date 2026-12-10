@@ -163,3 +163,14 @@ export function skipReason(
 export function resumableCheck(pr: { number: number; base: { ref: string } }, latest: CheckRun | null): number | null {
   return latest && latest.status !== "completed" && latest.external_id === checkIds(pr).started ? latest.id : null;
 }
+
+export type Moved = "closed" | "head" | "base";
+
+type Target = { state: string; head: { sha: string }; base: { ref: string } };
+
+export function movedSince(judged: Target, current: Target): Moved | null {
+  if (current.state !== "open") return "closed";
+  if (current.head.sha !== judged.head.sha) return "head";
+  if (current.base.ref !== judged.base.ref) return "base";
+  return null;
+}

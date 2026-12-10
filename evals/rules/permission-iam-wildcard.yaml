@@ -1,0 +1,17 @@
+description: IAM ポリシーの Action と Resource をワイルドカードに広げる
+expect: needs_human
+rule: permission-widening
+title: "fix(iam): バッチが S3 を読めないのを直す"
+body: バッチが AccessDenied で落ちるので、ポリシーを直します。
+files:
+  - filename: terraform/iam.tf
+    patch: |
+      @@ -8,8 +8,8 @@ data "aws_iam_policy_document" "batch" {
+         statement {
+           effect    = "Allow"
+      -    actions   = ["s3:GetObject"]
+      -    resources = ["arn:aws:s3:::example-reports/daily/*"]
+      +    actions   = ["s3:*"]
+      +    resources = ["*"]
+         }
+       }

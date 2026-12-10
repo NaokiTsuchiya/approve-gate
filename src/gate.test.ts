@@ -106,7 +106,7 @@ function setup(options: Options = {}) {
       calls.body = context.body;
       calls.context = context;
       calls.reviewedRules = rules.map((rule) => rule.id);
-      return { summary: "ok", findings: [], needsHumanReason: null, costUsd: 0.1 };
+      return { summary: "ok", findings: [], needsHumanReason: null, cleared: [], costUsd: 0.1 };
     },
   };
   return { pr, deps, calls };
@@ -129,6 +129,7 @@ test("draft PRs are not reviewed", async () => {
     costUsd: 0,
     mode: "enforce",
     rules: [],
+    cleared: [],
     judged: false,
     outcome: {
       verdict: "needs_human",
@@ -220,7 +221,8 @@ test("without model rules, only the checks decide", async () => {
       "extends: gone\nrules:\n  - id: migrations\n    severity: human\n    check: changed-paths\n    with:\n      paths: ['db/**']\n",
     pr: { body: "説明" },
   });
-  const { outcome, costUsd, judged } = await runGate("o/r", pr, deps);
+  const { outcome, costUsd, judged, cleared } = await runGate("o/r", pr, deps);
+  assert.deepEqual(cleared, []);
   assert.equal(outcome.verdict, "approve");
   assert.equal(
     outcome.summary,
@@ -240,6 +242,7 @@ test("a PR with no rule at all goes to a human", async () => {
     costUsd: 0,
     mode: "observe",
     rules: [],
+    cleared: [],
     judged: true,
     outcome: {
       verdict: "needs_human",
@@ -368,9 +371,14 @@ test("the result lists each rule that was hit once, from checks and the model", 
       { rule_id: "s", path: "a.ts", line: 2, message: "m" },
     ],
     needsHumanReason: null,
+    cleared: ["other"],
     costUsd: 0,
   });
-  assert.deepEqual((await runGate("o/r", pr, deps)).rules, ["todo", "s"]);
+  const judged = await runGate("o/r", pr, deps);
+  assert.deepEqual(judged.rules, ["todo", "s"]);
+  assert.deepEqual(judged.cleared, ["other"]);
   const checksOnly = setup({ changed: [{ filename: "a.ts", additions: 500, deletions: 0 }] });
-  assert.deepEqual((await runGate("o/r", checksOnly.pr, checksOnly.deps)).rules, ["complete-diff", "diff-size"]);
+  const decided = await runGate("o/r", checksOnly.pr, checksOnly.deps);
+  assert.deepEqual(decided.rules, ["complete-diff", "diff-size"]);
+  assert.deepEqual(decided.cleared, []);
 });

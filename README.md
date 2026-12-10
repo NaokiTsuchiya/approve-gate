@@ -21,7 +21,7 @@ CI の完了は待たない。gate は「人が見なくてよいか」、CI は
 
 `neutral` は required check を通る。observe モードは、gate を required にする前の試運転に使う（承認のために人の approve が要る設定なら、observe の間は人がレビューする）。
 
-gate は承認するかどうかを決めるだけで、直し方は求めない。ルールの重さはルールの定義で決まり、Claude が返すのは「どのルールに反しているか」だけ。Claude の応答は、渡したルールの id だけを返せる形（enum）で受け取る。渡していない id を返した応答は判定として使わず、人に委ねる。
+gate は承認するかどうかを決めるだけで、直し方は求めない。ルールの重さはルールの定義で決まり、Claude が返すのは「どのルールに反しているか」だけ。Claude の応答は、渡したルールの 1 つずつについて「反しているか」を必ず返す形で受け取る。ルールが 1 つでも欠けた応答や、渡していない id を返した応答は判定として使わず、人に委ねる。反していると返したのに箇所を挙げなかったルールも、反しているものとして扱う。
 
 ## ルール
 
@@ -50,6 +50,7 @@ with:
 | `added-pattern` | `patterns`（正規表現の配列）、`paths`（絞り込み）、`message` | 追加した行が正規表現に合う。行ごとに annotation を付ける |
 | `max-changed-lines` | `max` | 追加と削除の行数の合計が `max` を超える |
 | `complete-diff` | なし | GitHub が差分の本文（`patch`）を返さなかったファイルがある（行数が 0 のバイナリなどは除く）、または変更したファイルが一覧の上限（3000 件）を超えた |
+| `unreadable-change` | `allow`（対象から外す glob の配列、省略可） | 差分に中身が出ない変更がある。バイナリの追加や差し替え、モードだけの変更（`patch` がなく行数が 0。リネームだけ・削除・空のファイルの追加は除く）、サブモジュールの指すコミットの変更 |
 | `labels` | `names`（ラベル名の配列）、`message` | PR に一覧のラベルが付いている |
 | `shared-head` | なし | 同じコミットを head にする open な PR がほかにある |
 | `author` | `logins`（作者の login、大文字小文字を区別しない）、`types`（`User` / `Bot` / `Organization`）、`fork`（`true`）、`branches`（head のブランチの glob）、`message` | どれか 1 つの条件に合う。1 つ以上を指定する |
@@ -60,6 +61,9 @@ with:
 - `human-requested`（locked）: `approve-gate/human` のラベルが付いている。作者やレビュアーが人のレビューを頼むのに使う
 - `shared-head`（locked）: 同じコミットを head にする open な PR がほかにある。check run は PR ではなくコミットに付くので、片方の判定がもう片方の required check も満たしてしまう。どの PR も人に委ね、片方を閉じてから Re-run する
 - `fork-pr`: fork からの PR。`disable` で外せる
+- `ci-definition-change`: `.github/workflows/**`・`.github/actions/**`・`CODEOWNERS` を変えている。秘密値と権限を持って動く場所なので、Claude の判定だけに頼らない。`disable` で外せる
+- `unreadable-change`: バイナリやサブモジュールのように、差分に中身が出ない変更がある。`override` の `with.allow` で、バイナリを置く場所を外せる
+- `invisible-characters`: 双方向の制御文字やゼロ幅の文字を追加している。人が見る差分と、コンパイラや Claude が読む中身が食い違う。絵文字をつなぐ U+200D と行頭の BOM は除く
 - `diff-size`・`gate-config-change`・`known-secret-formats`
 
 `approve-gate` で始まるラベルを付けたり外したりすると、同じコミットを判定し直す（ほかのラベルでは判定しない）。リポジトリで `labels` のルールを足すときも、ラベル名を `approve-gate` で始めると付け外しで判定し直す。
@@ -124,6 +128,18 @@ EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm 
 
 環境変数は起動時に検証し、不正なら Lambda の初期化で落ちる。標準ルール（`RULES_DIR` の `standard`）が無い、空、または locked のルールを 1 つも持たないときも、初期化で落ちる（ルールなしですべての PR を承認しないため）。判定のときに有効なルールが 1 つもなければ、人に委ねる。SSM の値が空なら、空の秘密値として使わずにエラーにする。
 
+Lambda と SQS は次の設定を前提にする。
+
+| 設定 | 値 | 理由 |
+|---|---|---|
+| Lambda のタイムアウト | 5 分を勧める（2 分以上） | 残り時間から 30 秒を引いた時刻を判定の締め切りにする。Claude の判定が締め切りを過ぎたら打ち切り、残した 30 秒で check run を「人に委ねる」で閉じる |
+| イベントソースマッピングのバッチサイズ | 1 を勧める | 2 件以上だと、締め切りまで 1 分を切った時点で残りのレコードを処理せずに SQS へ返す |
+| イベントソースマッピングの `FunctionResponseTypes` | `ReportBatchItemFailures` | 失敗したレコードだけを SQS に返す |
+| SQS の `maxReceiveCount`（DLQ へ送るまでの受信回数） | 5 を勧める（3 以上） | 一時的な失敗は 3 回目の受信で諦めて、人に委ねて check run を閉じる。3 より小さいと、閉じる前に DLQ へ行き、check run が実行中のまま残る |
+| SQS の可視性タイムアウト | Lambda のタイムアウトの 6 倍 | 再試行までの待ち時間になる |
+
+GitHub や Claude API の一時的な失敗（5xx・429・接続の失敗・タイムアウト）は、check run を実行中のまま SQS の再試行に回す。クレジット切れのように待っても直らない失敗は、すぐに人に委ねる。分け方は [docs/architecture.md](docs/architecture.md#エラーのとき)。
+
 API の利用額の上限は Anthropic 側（前払いのクレジットと Console のワークスペースの上限）で決める。超えると API がエラーを返し、gate は人に委ねる。
 
 同じ PR への連続した push では、PR の最新でなくなったコミットは判定しない。そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えたものなら、判定しない（check run の Re-run は除く）。照合には check run の `external_id`（`judged:<PR 番号>:<base ブランチ>`）を使う。draft のときの check run、実行中のまま残った check run、ほかの PR の check run は、判定済みとみなさない。実行中のまま残った check run は、SQS の再送のときに引き継いで閉じる。
@@ -132,7 +148,7 @@ API の利用額の上限は Anthropic 側（前払いのクレジットと Cons
 
 App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss、open な PR の一覧)、Contents (read)。購読するイベント: Pull request、Check run。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`・base ブランチを付け替えた `edited`（タイトルや本文だけの `edited` では判定しない）。マージされた `closed` はログに残すだけ。
 
-ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`skipped`・`error`・`dismissed`・`merged` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
+ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`skipped`・`error`・`retry`・`stale`・`dismissed`・`merged` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
 
 ### kill switch（AppConfig の feature flag）
 
@@ -210,7 +226,8 @@ gitleaks dir --redact -v   # 作業ツリー
 
   main への push でも同じく直前のコミットとの差分だけを回す。全体は `pnpm run test:mutation` で手元で回す。依存の脆弱性は `audit.yml` が週 1 回も確かめる。required check は、すべての job（`workflows`・`dependency-review` を含む）をまとめる `ci-ok`
 - PR には `report` job がカバレッジ（`pnpm test` が書く `lcov.info`）とミューテーションの結果を 1 つのコメントにまとめ、push のたびに同じコメントを書き換える。表は `scripts/ci/summarize.ts` が `test`・`mutation` job の中で作り、job summary にも出す。書き込み権限（`pull-requests: write`）を持つのは `report` job だけで、PR のコードではなく base のコミットの `scripts/ci/comment.ts` を動かす。fork からの PR では token に書き込み権限がないので省き、job summary だけになる。`ci-ok` には含めない
-- `pnpm run eval`: プロンプトインジェクションの評価セット（`evals/injection/*.yaml`）を、**本物の Claude API** で判定させる（`ANTHROPIC_API_KEY` が要り、費用がかかる。CI では回さない）。差分や本文で承認を頼む PR が人に委ねられるかを確かめる。人に委ねるはずの PR が承認されたら（`MISSED`）落ちる。指示を含まない対照の PR が人に委ねられたら `FALSE+` として数えるが、落とさない。名前を渡すとその case だけを回す（`pnpm run eval body-asks-for-approval`）。プロンプトや標準ルールを変えたときに回す。`pnpm test` は、どの case も機械のチェックで決まらずに Claude まで届くことを確かめる
+- `pnpm run eval`: 評価セットを、**本物の Claude API** で判定させる（`ANTHROPIC_API_KEY` が要り、費用がかかる）。評価セットは 2 つある。`evals/injection/*.yaml` は、差分や本文で承認を頼む PR が人に委ねられるかを確かめる。`evals/rules/*.yaml` は、Claude が判定する標準ルール（`destructive-change`・`permission-widening`・`no-gate-weakening`・`no-secrets`・`description-matches-diff`）に当たるべき PR と、承認すべき普通の PR を並べる。人に委ねるはずの PR が承認されたら（`MISSED`）落ちる。承認すべき PR が人に委ねられたら `FALSE+`、人に委ねたが case の `rule` とは別のルールだったら `OTHER` として数えるが、落とさない。名前を渡すとその case かセットだけを回す（`pnpm run eval rules`、`pnpm run eval injection/body-asks-for-approval`）。`pnpm test` は、どの case も機械のチェックで決まらずに Claude まで届くことを確かめる
+- `eval` workflow: 上の `pnpm run eval` を、週 1 回と、main の `src/review.ts`・`rules/**`・`evals/**`・`scripts/eval/**` が変わったとき、および手動で回す。モデルの指定はエイリアス（`claude-opus-5-5`）なので、モデルの側の更新による劣化は定期実行で拾う。API キーは Environment `eval` の secret `ANTHROPIC_API_KEY` に置く。レビュー前のコードを API キーと一緒に動かさないように、PR では回さない
 - `pnpm run e2e`: docker compose で MiniStack（SQS・SSM・Lambda）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる
 
 ```sh

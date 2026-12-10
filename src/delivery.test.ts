@@ -7,6 +7,7 @@ import {
   jobFromDelivery,
   latestCheck,
   mergedFromDelivery,
+  movedSince,
   resumableCheck,
   skipReason,
 } from "./delivery.ts";
@@ -259,4 +260,14 @@ test("only closed pull_request deliveries can be merges", () => {
   assert.equal(mergedFromDelivery(JSON.stringify({ ...closed, action: "opened" })), null);
   assert.equal(mergedFromDelivery(JSON.stringify({ Data: closed, Metadata: { "x-github-event": "check_run" } })), null);
   assert.equal(jobFromDelivery(JSON.stringify(closed)), null);
+});
+
+test("a PR that changed while it was being judged is reported with what moved", () => {
+  const judged = { state: "open", head: { sha: "h1" }, base: { ref: "main" } };
+  assert.equal(movedSince(judged, judged), null);
+  assert.equal(movedSince(judged, { ...judged, head: { sha: "h2" } }), "head");
+  assert.equal(movedSince(judged, { ...judged, base: { ref: "release" } }), "base");
+  assert.equal(movedSince(judged, { ...judged, state: "closed" }), "closed");
+  assert.equal(movedSince(judged, { state: "closed", head: { sha: "h2" }, base: { ref: "release" } }), "closed");
+  assert.equal(movedSince(judged, { state: "open", head: { sha: "h2" }, base: { ref: "release" } }), "head");
 });

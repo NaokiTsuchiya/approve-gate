@@ -36,7 +36,16 @@ export interface ParameterStore {
   send(command: GetParameterCommand): Promise<Pick<GetParameterCommandOutput, "Parameter">>;
 }
 
-export type Handler = (event: { Records: SqsRecord[] }) => Promise<{ batchItemFailures: { itemIdentifier: string }[] }>;
+const CLOSE_RESERVE_MS = 30_000;
+
+export interface InvocationContext {
+  getRemainingTimeInMillis(): number;
+}
+
+export type Handler = (
+  event: { Records: SqsRecord[] },
+  context: InvocationContext,
+) => Promise<{ batchItemFailures: { itemIdentifier: string }[] }>;
 
 export function createHandler(
   env: Record<string, string | undefined>,
@@ -89,9 +98,10 @@ export function createHandler(
       const { token } = await auth({ type: "installation", installationId: job.installationId });
       return new GitHub(token, job.owner, job.repo, config.GITHUB_API_URL);
     },
-    async review(rules, context) {
+    async review(rules, context, deadline) {
+      const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
       const anthropic = new Anthropic({ apiKey: await parameter(config.ANTHROPIC_API_KEY_PARAMETER) });
-      return review(anthropic, rules, context, config.REVIEW_EFFORT);
+      return review(anthropic, rules, context, config.REVIEW_EFFORT, signal);
     },
     standardRules: (set) => loadStandardRules(rulesDir, set),
     gateSwitch: async (repository) => (flags ? readSwitch(flags, repository) : "on"),
@@ -99,8 +109,9 @@ export function createHandler(
     log,
   };
 
-  return async (event) => {
-    const failed = await processRecords(event.Records, deps);
+  return async (event, context) => {
+    const deadline = Date.now() + context.getRemainingTimeInMillis() - CLOSE_RESERVE_MS;
+    const failed = await processRecords(event.Records, deps, deadline);
     return { batchItemFailures: failed.map((itemIdentifier) => ({ itemIdentifier })) };
   };
 }

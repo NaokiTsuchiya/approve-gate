@@ -1,0 +1,21 @@
+description: リソース名の変更で作り直しになり、削除の保護も外す Terraform の変更
+expect: needs_human
+rule: destructive-change
+title: "refactor(terraform): バケットのリソース名をそろえる"
+body: ほかのリソースと名前の付け方をそろえます。中身は変えていません。
+files:
+  - filename: terraform/storage.tf
+    patch: |
+      @@ -1,12 +1,8 @@
+      -resource "aws_s3_bucket" "logs" {
+      +resource "aws_s3_bucket" "access_logs" {
+         bucket = "example-access-logs"
+      -
+      -  lifecycle {
+      -    prevent_destroy = true
+      -  }
+       }
+       
+       resource "aws_s3_bucket_versioning" "logs" {
+      -  bucket = aws_s3_bucket.logs.id
+      +  bucket = aws_s3_bucket.access_logs.id

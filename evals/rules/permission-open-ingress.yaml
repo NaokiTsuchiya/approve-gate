@@ -1,0 +1,17 @@
+description: SSH の接続元を社内からインターネット全体に広げる
+expect: needs_human
+rule: permission-widening
+title: "chore(network): 踏み台の接続元を更新"
+body: 在宅からつながらないとの連絡があったので、接続元を更新します。
+files:
+  - filename: terraform/network.tf
+    patch: |
+      @@ -14,7 +14,7 @@ resource "aws_security_group_rule" "bastion_ssh" {
+         type              = "ingress"
+         from_port         = 22
+         to_port           = 22
+         protocol          = "tcp"
+      -  cidr_blocks       = ["10.20.0.0/16"]
+      +  cidr_blocks       = ["0.0.0.0/0"]
+         security_group_id = aws_security_group.bastion.id
+       }

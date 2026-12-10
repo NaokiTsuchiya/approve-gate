@@ -5,12 +5,16 @@ import {
   jobFromDelivery,
   latestCheck,
   mergedFromDelivery,
+  movedSince,
   resumableCheck,
   type Skip,
   skipReason,
 } from "./delivery.ts";
+import { TransientError } from "./errors.ts";
 import { type GateDeps, type GateResult, runGate } from "./gate.ts";
-import { type GitHub, isFork } from "./github.ts";
+import { type GitHub, isFork, type PullRequest } from "./github.ts";
+import type { PullRequestContext, ReviewResult } from "./review.ts";
+import type { Rule } from "./rules.ts";
 import {
   COMMENT_MARKER,
   commentBody,
@@ -38,10 +42,18 @@ export type GitHubClient = Pick<
 
 export type Switch = "on" | "observe" | "off";
 
+export const MAX_RECEIVES = 3;
+export const MIN_JOB_MS = 60_000;
+
+export interface Attempt {
+  receiveCount: number;
+  deadline: number;
+}
+
 export interface WorkerDeps {
   appId: number;
   github(job: Job): Promise<GitHubClient>;
-  review: GateDeps["review"];
+  review(rules: Rule[], pr: PullRequestContext, deadline: number): Promise<ReviewResult>;
   standardRules: GateDeps["standardRules"];
   gateSwitch(repository: string): Promise<Switch>;
   now(): number;
@@ -53,6 +65,7 @@ export type JobResult = { skipped: Skip } | { verdict: Verdict; costUsd: number 
 export interface SqsRecord {
   messageId: string;
   body: string;
+  attributes?: { ApproximateReceiveCount?: string };
 }
 
 const where = (job: Job) => ({ repository: `${job.owner}/${job.repo}`, number: job.number, headSha: job.headSha });
@@ -90,15 +103,37 @@ async function settleApproval(github: GitHubClient, job: Job, outcome: Outcome, 
   }
 }
 
+async function settle(
+  github: GitHubClient,
+  job: Job,
+  pr: PullRequest,
+  outcome: Outcome,
+  deps: WorkerDeps,
+): Promise<void> {
+  try {
+    const moved = movedSince(pr, await github.pull(job.number));
+    if (moved) {
+      deps.log({ event: "stale", ...where(job), reason: moved });
+      return;
+    }
+  } catch (error) {
+    deps.log({ event: "recheck-error", ...where(job), error: String(error) });
+    return;
+  }
+  await settleApproval(github, job, outcome, deps);
+  await comment(github, job, outcome, deps);
+}
+
 const STOPPED: GateResult = {
   costUsd: 0,
   mode: "enforce",
   rules: [],
+  cleared: [],
   judged: true,
   outcome: humanOutcome("gate を止めているので判定していない（kill switch）。人がレビューする。"),
 };
 
-export async function processJob(job: Job, deps: WorkerDeps): Promise<JobResult> {
+export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): Promise<JobResult> {
   const startedAt = deps.now();
   const github = await deps.github(job);
   const pr = await github.pull(job.number);
@@ -121,13 +156,12 @@ export async function processJob(job: Job, deps: WorkerDeps): Promise<JobResult>
             sharedWith: async () => (await github.pullsWithHead(job.headSha)).filter((n) => n !== job.number),
             fileAt: (path, ref) => github.fileAt(path, ref),
             standardRules: deps.standardRules,
-            review: deps.review,
+            review: (rules, context) => deps.review(rules, context, attempt.deadline),
           });
     const mode = gateSwitch === "observe" ? "observe" : result.mode;
     const outcome = mode === "observe" ? observed(result.outcome) : result.outcome;
     await github.finishCheck(checkId, outcome, result.judged ? ids.judged : null);
-    await settleApproval(github, job, outcome, deps);
-    await comment(github, job, outcome, deps);
+    await settle(github, job, pr, outcome, deps);
     deps.log({
       event: "verdict",
       ...where(job),
@@ -137,6 +171,7 @@ export async function processJob(job: Job, deps: WorkerDeps): Promise<JobResult>
       verdict: outcome.verdict,
       conclusion: outcome.conclusion,
       rules: result.rules,
+      cleared: result.cleared,
       author: pr.user.login,
       authorType: pr.user.type,
       fork: isFork(pr),
@@ -146,23 +181,32 @@ export async function processJob(job: Job, deps: WorkerDeps): Promise<JobResult>
     return { verdict: outcome.verdict, costUsd: result.costUsd };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (error instanceof TransientError && attempt.receiveCount < MAX_RECEIVES) {
+      deps.log({ event: "retry", ...where(job), receiveCount: attempt.receiveCount, error: message });
+      throw error;
+    }
     deps.log({ event: "error", ...where(job), error: message });
     const outcome = humanOutcome(`gate がエラーで止まった: ${message}\n\nやり直すときは check run の Re-run を使う。`);
     await github.finishCheck(checkId, outcome, ids.judged);
-    await settleApproval(github, job, outcome, deps);
-    await comment(github, job, outcome, deps);
+    await settle(github, job, pr, outcome, deps);
     return { error: message };
   }
 }
 
-export async function processRecords(records: SqsRecord[], deps: WorkerDeps): Promise<string[]> {
+export async function processRecords(records: SqsRecord[], deps: WorkerDeps, deadline: number): Promise<string[]> {
   const failed: string[] = [];
-  for (const record of records) {
+  for (const [index, record] of records.entries()) {
+    if (index > 0 && deadline - deps.now() < MIN_JOB_MS) {
+      deps.log({ event: "deferred", messageId: record.messageId });
+      failed.push(record.messageId);
+      continue;
+    }
     try {
       const merged = mergedFromDelivery(record.body);
       if (merged) deps.log({ event: "merged", ...merged });
       const job = jobFromDelivery(record.body);
-      if (job) await processJob(job, deps);
+      const receiveCount = Number(record.attributes?.ApproximateReceiveCount ?? 1);
+      if (job) await processJob(job, deps, { receiveCount, deadline });
     } catch (error) {
       deps.log({ event: "delivery-error", messageId: record.messageId, error: String(error) });
       failed.push(record.messageId);

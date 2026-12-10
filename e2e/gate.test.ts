@@ -237,9 +237,16 @@ test("a finding hands the PR to a human and comments on it", async () => {
   assert.match(comment, /API キーが書かれている/);
 });
 
-test("an API error leaves the decision to a human", async () => {
-  await openPullRequest(3, { kind: "error", status: 529, type: "overloaded_error", message: "Overloaded" });
-  assert.equal((await completedCheck(3)).conclusion, "action_required");
+test("an API error that a retry cannot fix leaves the decision to a human", async () => {
+  await openPullRequest(3, {
+    kind: "error",
+    status: 400,
+    type: "invalid_request_error",
+    message: "Your credit balance is too low",
+  });
+  const check = await completedCheck(3);
+  assert.equal(check.conclusion, "action_required");
+  assert.match(check.output?.summary ?? "", /credit balance is too low/);
 });
 
 test("a check that hands the PR to a human skips Claude", async () => {
