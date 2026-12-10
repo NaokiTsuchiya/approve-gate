@@ -136,7 +136,12 @@ test("check runs: create, list by name and app, finish in chunks of 50", () =>
 test("checks pages until a short page", () =>
   withFakes(async ({ github: fake }) => {
     const github = new GitHub("tok", "o", "r");
-    for (let i = 0; i < 201; i++) await github.startCheck("approve-gate", "head", `started:${i}:main`);
+    await github.startCheck("approve-gate", "head", "started:0:main");
+    const [first] = fake.checkRuns;
+    assert.ok(first);
+    for (let i = 1; i < 200; i++)
+      fake.checkRuns.push({ ...first, id: Number(first.id) - i, external_id: `started:${i}:main` });
+    await github.startCheck("approve-gate", "head", "started:200:main");
     const runs = await github.checks("approve-gate", "head", fake.appId);
     assert.equal(runs.length, 201);
     assert.equal(runs.at(-1)?.external_id, "started:200:main");

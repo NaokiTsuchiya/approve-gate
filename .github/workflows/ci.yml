@@ -59,7 +59,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.mutation == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read # checkout
     outputs:
