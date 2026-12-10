@@ -34,7 +34,7 @@
     "@biomejs/biome": "2.6.9",
     "@octokit/openapi-types": "29.0.1",
     "@stryker-mutator/core": "10.1.1",
-    "@types/node": "26.6.10",
+    "@types/node": "26.6.11",
     "esbuild": "0.28.2",
     "fast-check": "4.11.0",
     "msw": "3.0.8",
