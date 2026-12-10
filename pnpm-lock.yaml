@@ -201,7 +201,7 @@ importers:
         version: 8.3.1
       '@octokit/request':
         specifier: ^10.0.16
-        version: 10.0.16
+        version: 10.0.19
       '@openfeature/core':
         specifier: ^1.12.0
         version: 1.12.0
@@ -952,8 +952,8 @@ packages:
     resolution: {integrity: sha512-XZRuT3xZ84D3gYErI1DZvhJ33dCWVV6uzBtWkaBB4TvA/L6eOeTZodxLFVB44bBEEo3vEx7y00UfX1tBLrtLRg==}
     engines: {node: '>= 20'}
 
-  '@octokit/request@10.0.16':
-    resolution: {integrity: sha512-A0zWGjHzISIb+9ccG8s0dq7LKO5zVpJLRICjgUb+sJxEWqn8RUHB1rD3AE51+PECvXHIxqZ1VVvs4fHTSD9nUQ==}
+  '@octokit/request@10.0.19':
+    resolution: {integrity: sha512-FgcDrtnG33ZF4STrBzO6DLfoy5RhqZAiWdfpZRojiEd8O8UU+FqCWQ/7ucUDEXYnKsBk/70R3D8hFkqR2x6lRg==}
     engines: {node: '>= 20'}
 
   '@octokit/types@18.0.0':
@@ -2429,7 +2429,7 @@ snapshots:
     dependencies:
       '@octokit/auth-oauth-app': 9.0.5
       '@octokit/auth-oauth-user': 6.0.4
-      '@octokit/request': 10.0.16
+      '@octokit/request': 10.0.19
       '@octokit/request-error': 7.1.2
       '@octokit/types': 18.0.0
       toad-cache: 3.7.4
@@ -2440,14 +2440,14 @@ snapshots:
     dependencies:
       '@octokit/auth-oauth-device': 8.0.5
       '@octokit/auth-oauth-user': 6.0.4
-      '@octokit/request': 10.0.16
+      '@octokit/request': 10.0.19
       '@octokit/types': 18.0.0
       universal-user-agent: 7.0.3
 
   '@octokit/auth-oauth-device@8.0.5':
     dependencies:
       '@octokit/oauth-methods': 6.0.5
-      '@octokit/request': 10.0.16
+      '@octokit/request': 10.0.19
       '@octokit/types': 18.0.0
       universal-user-agent: 7.0.3
 
@@ -2455,7 +2455,7 @@ snapshots:
     dependencies:
       '@octokit/auth-oauth-device': 8.0.5
       '@octokit/oauth-methods': 6.0.5
-      '@octokit/request': 10.0.16
+      '@octokit/request': 10.0.19
       '@octokit/types': 18.0.0
       universal-user-agent: 7.0.3
 
@@ -2469,7 +2469,7 @@ snapshots:
   '@octokit/oauth-methods@6.0.5':
     dependencies:
       '@octokit/oauth-authorization-url': 8.0.0
-      '@octokit/request': 10.0.16
+      '@octokit/request': 10.0.19
       '@octokit/request-error': 7.1.2
       '@octokit/types': 18.0.0
 
@@ -2479,7 +2479,7 @@ snapshots:
     dependencies:
       '@octokit/types': 18.0.0
 
-  '@octokit/request@10.0.16':
+  '@octokit/request@10.0.19':
     dependencies:
       '@octokit/endpoint': 11.0.6
       '@octokit/request-error': 7.1.2
