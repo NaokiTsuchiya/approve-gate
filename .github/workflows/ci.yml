@@ -28,7 +28,7 @@ jobs:
           fetch-depth: 2
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          version: 2026.11.14
+          version: 2026.12.4
       - id: select
         run: node scripts/ci/select-jobs.ts
 
@@ -45,7 +45,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          version: 2026.11.14
+          version: 2026.12.4
       - run: pnpm install --frozen-lockfile
       - run: pnpm run lint
       - run: pnpm run typecheck
@@ -72,7 +72,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          version: 2026.11.14
+          version: 2026.12.4
       - run: pnpm install --frozen-lockfile
       - run: node scripts/ci/mutation.ts
       - id: report
@@ -90,7 +90,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          version: 2026.11.14
+          version: 2026.12.4
       - run: pnpm audit --audit-level low
 
   secrets:
@@ -105,7 +105,7 @@ jobs:
           fetch-depth: 0
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          version: 2026.11.14
+          version: 2026.12.4
           install_args: gitleaks
       - run: gitleaks git --redact --verbose
 
@@ -120,7 +120,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          version: 2026.11.14
+          version: 2026.12.4
           install_args: aqua:jdx/jactionlint
       - env:
           GH_TOKEN: ${{ github.token }}
@@ -150,7 +150,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          version: 2026.11.14
+          version: 2026.12.4
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - run: docker pull public.ecr.aws/lambda/nodejs:26
@@ -176,7 +176,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          version: 2026.11.14
+          version: 2026.12.4
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
