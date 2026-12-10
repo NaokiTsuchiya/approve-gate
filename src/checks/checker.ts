@@ -12,6 +12,7 @@ export interface CheckContext {
   labels: string[];
   files: ChangedFile[];
   changedFiles: number;
+  sharedWith: number[];
 }
 
 export interface CheckHit {

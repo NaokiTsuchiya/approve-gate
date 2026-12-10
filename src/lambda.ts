@@ -51,6 +51,9 @@ export function createHandler(
   }
   const config = parsed.data;
   const rulesDir = resolve(config.RULES_DIR);
+  if (!loadStandardRules(rulesDir, "standard")?.some((rule) => rule.locked)) {
+    throw new Error(`invalid rules: ${rulesDir}/standard is missing or has no locked rule`);
+  }
 
   const flags = config.APPCONFIG_APPLICATION
     ? flagClient({

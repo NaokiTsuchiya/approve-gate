@@ -6,6 +6,7 @@ import { type ChangedFile, decide, type Finding, GATE_CONFIG_PATH, type Outcome 
 
 export interface GateDeps {
   files(): Promise<ChangedFile[]>;
+  sharedWith(): Promise<number[]>;
   fileAt(path: string, ref: string): Promise<string | null>;
   standardRules(set: string): Rule[] | null;
   review(rules: Rule[], pr: PullRequestContext): Promise<ReviewResult>;
@@ -16,6 +17,7 @@ export interface GateResult {
   costUsd: number;
   mode: Mode;
   rules: string[];
+  judged: boolean;
 }
 
 const ruleIds = (findings: Finding[]) => [...new Set(findings.map((f) => f.rule_id))];
@@ -26,6 +28,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       costUsd: 0,
       mode: "enforce",
       rules: [],
+      judged: false,
       outcome: {
         verdict: "needs_human",
         conclusion: "neutral",
@@ -40,10 +43,26 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
   let standard = deps.standardRules(config.extends);
   if (!standard) {
     warnings.push(`extends: ${config.extends} という標準ルールはないので standard を使った`);
-    standard = deps.standardRules("standard") ?? [];
+    standard = deps.standardRules("standard");
+    if (!standard) throw new Error("標準ルール（standard）を読めない");
   }
   const ruleSet = mergeRules(standard, config);
   const ruleWarnings = [...warnings, ...ruleSet.warnings];
+  if (ruleSet.rules.length === 0) {
+    return {
+      costUsd: 0,
+      mode: config.mode,
+      rules: [],
+      judged: true,
+      outcome: decide({
+        rules: ruleSet.rules,
+        findings: [],
+        summary: "判定していない。",
+        humanReason: "有効なルールが 1 つもないので、承認してよいかを確かめられない",
+        ruleWarnings,
+      }),
+    };
+  }
   const severityOf = new Map(ruleSet.rules.map((rule) => [rule.id, rule.severity]));
 
   const context: PullRequestContext = {
@@ -59,6 +78,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     baseRef: pr.base.ref,
     files: await deps.files(),
     changedFiles: pr.changed_files,
+    sharedWith: await deps.sharedWith(),
   };
 
   const checked = runChecks(ruleSet.rules, context);
@@ -73,6 +93,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       costUsd: 0,
       mode: config.mode,
       rules: ruleIds(checked),
+      judged: true,
       outcome: decide({ rules: ruleSet.rules, findings: checked, summary, humanReason: null, ruleWarnings }),
     };
   }
@@ -86,5 +107,5 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     humanReason: result.needsHumanReason,
     ruleWarnings,
   });
-  return { costUsd: result.costUsd, mode: config.mode, rules: ruleIds(findings), outcome };
+  return { costUsd: result.costUsd, mode: config.mode, rules: ruleIds(findings), judged: true, outcome };
 }

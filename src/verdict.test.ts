@@ -53,8 +53,12 @@ test("findings without a path are not annotated", () => {
   assert.match(outcome.summary, /- `ask`: too big/);
 });
 
-test("unknown rule ids are treated as warnings", () => {
-  assert.equal(decide({ ...base, findings: [finding("made-up")] }).verdict, "approve");
+test("a finding for an unknown rule id hands the PR to a human", () => {
+  const outcome = decide({ ...base, findings: [finding("made-up")] });
+  assert.equal(outcome.verdict, "needs_human");
+  assert.match(outcome.summary, /### 人に委ねる理由\n- `made-up`/);
+  assert.equal(outcome.annotations[0]?.annotation_level, "warning");
+  assert.equal(outcome.annotations[0]?.title, "made-up");
 });
 
 test("changedLines adds additions and deletions", () => {
@@ -106,11 +110,11 @@ test("decide builds the whole outcome: sections, annotation levels, titles and l
       "### 人に委ねる理由",
       "- 意図が分からない",
       "- `ask` a.tf:5: m1",
+      "- `made-up` c.tf: m3",
       "- `ask`: m5（機械のチェック）",
       "",
       "### 参考",
       "- `note` b.tf: m2",
-      "- `made-up` c.tf: m3",
       "- `note` d.tf:-2: m4",
       "",
       "### ルール設定の警告",
@@ -119,7 +123,7 @@ test("decide builds the whole outcome: sections, annotation levels, titles and l
     annotations: [
       { path: "a.tf", start_line: 5, end_line: 5, annotation_level: "warning", title: "Ask", message: "m1" },
       { path: "b.tf", start_line: 1, end_line: 1, annotation_level: "notice", title: "Note", message: "m2" },
-      { path: "c.tf", start_line: 1, end_line: 1, annotation_level: "notice", title: "made-up", message: "m3" },
+      { path: "c.tf", start_line: 1, end_line: 1, annotation_level: "warning", title: "made-up", message: "m3" },
       { path: "d.tf", start_line: 1, end_line: 1, annotation_level: "notice", title: "Note", message: "m4" },
     ],
   });

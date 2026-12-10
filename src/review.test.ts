@@ -28,6 +28,7 @@ test("user prompt marks renames and missing patches", () => {
     labels: [],
     baseRef: "main",
     changedFiles: 1,
+    sharedWith: [],
     files: [{ filename: "b.ts", previous_filename: "a.ts", additions: 0, deletions: 0 }],
   });
   assert.match(prompt, /# a\.ts -> b\.ts\n\(差分なし、またはバイナリ\)/);
@@ -47,6 +48,7 @@ test("user prompt wraps the PR and each file in tags", (t) => {
       labels: [],
       baseRef: "main",
       changedFiles: 2,
+      sharedWith: [],
       files: [
         { filename: "a.ts", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+x" },
         { filename: "b.ts", additions: 0, deletions: 1, patch: "@@ -1 +0,0 @@\n-y" },
@@ -98,6 +100,7 @@ const context: PullRequestContext = {
   labels: [],
   baseRef: "main",
   changedFiles: 1,
+  sharedWith: [],
   files: [{ filename: "a.ts", additions: 1, deletions: 0, patch: "+x" }],
 };
 const client = () => new Anthropic({ apiKey: "test", maxRetries: 0 });
@@ -112,6 +115,12 @@ test("review sends the rules as a cached system prompt and asks for structured o
     assert.equal(request.model, "claude-opus-5-5");
     assert.deepEqual(request.output_config?.effort, "medium");
     assert.equal(request.output_config?.format?.type, "json_schema");
+    const two = [...rules, { ...rules[0], id: "r2" } as Rule];
+    await review(client(), two, context, "medium");
+    const schema = anthropic.requests[1]?.output_config?.format?.schema as {
+      properties: { findings: { items: { properties: { rule_id: unknown } } } };
+    };
+    assert.deepEqual(schema.properties.findings.items.properties.rule_id, { enum: ["r1", "r2"] });
     assert.deepEqual(request.system, [
       { type: "text", text: buildSystemPrompt(rules), cache_control: { type: "ephemeral" } },
     ]);
@@ -151,6 +160,18 @@ for (const [name, scenario, reason] of [
   [
     "a response that is not the requested JSON",
     { kind: "review", review: { summary: 1 } as never },
+    "モデルの応答が判定の形になっていない",
+  ],
+  [
+    "a finding for a rule the model was not given",
+    {
+      kind: "review",
+      review: {
+        summary: "s",
+        findings: [{ rule_id: "r_1", path: "a.ts", line: 1, message: "m" }],
+        needs_human_reason: null,
+      },
+    },
     "モデルの応答が判定の形になっていない",
   ],
 ] as const) {

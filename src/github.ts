@@ -1,3 +1,4 @@
+import type { CheckRun } from "./delivery.ts";
 import type { Annotation, ChangedFile, Outcome } from "./verdict.ts";
 
 const MAX_FILES = 3000;
@@ -81,22 +82,37 @@ export class GitHub {
     return response.status === 404 ? null : await response.text();
   }
 
-  async hasCheck(name: string, headSha: string, appId: number): Promise<boolean> {
-    const response = await this.request(
-      "GET",
-      `/commits/${headSha}/check-runs?check_name=${encodeURIComponent(name)}&app_id=${appId}&per_page=1`,
-    );
-    return ((await response.json()) as { total_count: number }).total_count > 0;
+  async checks(name: string, headSha: string, appId: number): Promise<CheckRun[]> {
+    const runs: CheckRun[] = [];
+    for (let page = 1; ; page++) {
+      const response = await this.request(
+        "GET",
+        `/commits/${headSha}/check-runs?check_name=${encodeURIComponent(name)}&app_id=${appId}&filter=all&per_page=100&page=${page}`,
+      );
+      const batch = ((await response.json()) as { check_runs: CheckRun[] }).check_runs;
+      runs.push(...batch.map(({ id, status, external_id }) => ({ id, status, external_id })));
+      if (batch.length < 100) return runs;
+    }
   }
 
-  async startCheck(name: string, headSha: string): Promise<number> {
+  async pullsWithHead(headSha: string): Promise<number[]> {
+    const numbers: number[] = [];
+    for (let page = 1; ; page++) {
+      const response = await this.request("GET", `/pulls?state=open&per_page=100&page=${page}`);
+      const batch = (await response.json()) as { number: number; head: { sha: string } }[];
+      numbers.push(...batch.filter((pr) => pr.head.sha === headSha).map((pr) => pr.number));
+      if (batch.length < 100) return numbers;
+    }
+  }
+
+  async startCheck(name: string, headSha: string, externalId: string): Promise<number> {
     const response = await this.request("POST", "/check-runs", {
-      body: { name, head_sha: headSha, status: "in_progress" },
+      body: { name, head_sha: headSha, status: "in_progress", external_id: externalId },
     });
     return ((await response.json()) as { id: number }).id;
   }
 
-  async finishCheck(id: number, outcome: Outcome): Promise<void> {
+  async finishCheck(id: number, outcome: Outcome, externalId: string | null): Promise<void> {
     const chunks: Annotation[][] = [];
     for (let i = 0; i < outcome.annotations.length; i += ANNOTATIONS_PER_REQUEST) {
       chunks.push(outcome.annotations.slice(i, i + ANNOTATIONS_PER_REQUEST));
@@ -109,6 +125,7 @@ export class GitHub {
         body: {
           output: { ...output, annotations },
           ...(last ? { status: "completed", conclusion: outcome.conclusion } : {}),
+          ...(last && externalId ? { external_id: externalId } : {}),
         },
       });
     }

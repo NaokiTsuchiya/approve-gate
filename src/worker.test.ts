@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Job } from "./delivery.ts";
+import type { CheckRun, Job } from "./delivery.ts";
 import type { PullRequest } from "./github.ts";
 import type { ReviewResult } from "./review.ts";
 import type { Outcome } from "./verdict.ts";
@@ -10,7 +10,8 @@ const job: Job = { owner: "o", repo: "r", number: 1, installationId: 7, headSha:
 
 interface FakeOptions {
   pr?: Partial<PullRequest>;
-  hasCheck?: boolean;
+  checks?: readonly CheckRun[];
+  pullsWithHead?: number[];
   existingComment?: number | null;
   review?: () => Promise<ReviewResult>;
   failComments?: boolean;
@@ -28,6 +29,9 @@ function setup(options: FakeOptions = {}) {
   const approvals: string[] = [];
   const reviewed: string[] = [];
   const dismissals: { marker: string; message: string }[] = [];
+  const started: string[] = [];
+  const finishedAs: { id: number; externalId: string | null }[] = [];
+  const shared: number[][] = [];
   const github: GitHubClient = {
     pull: async () => ({
       number: 1,
@@ -44,14 +48,17 @@ function setup(options: FakeOptions = {}) {
     }),
     files: async () => [{ filename: "a.ts", additions: 1, deletions: 0, patch: "+x" }],
     fileAt: async () => options.config ?? null,
-    hasCheck: async () => options.hasCheck ?? false,
-    startCheck: async () => {
+    checks: async () => [...(options.checks ?? [])],
+    pullsWithHead: async () => options.pullsWithHead ?? [1],
+    startCheck: async (_name, _headSha, externalId) => {
       events.push("start");
+      started.push(externalId);
       return 5;
     },
-    finishCheck: async (_id, outcome) => {
+    finishCheck: async (id, outcome, externalId) => {
       events.push("finish");
       finished.push(outcome);
+      finishedAs.push({ id, externalId });
     },
     findComment: async () => {
       if (options.failComments) throw new Error("comments down");
@@ -79,6 +86,7 @@ function setup(options: FakeOptions = {}) {
     github: async () => github,
     review: async (_rules, context) => {
       reviewed.push(context.repository);
+      shared.push(context.sharedWith);
       return options.review ? options.review() : { summary: "ok", findings: [], needsHumanReason: null, costUsd: 0.2 };
     },
     standardRules: () => [{ id: "s", title: "S", severity: "human", locked: false, body: "", source: "standard" }],
@@ -86,8 +94,10 @@ function setup(options: FakeOptions = {}) {
     now: () => (clock += 250),
     log: (entry) => logs.push(entry),
   };
-  return { deps, events, finished, comments, logs, approvals, reviewed, dismissals };
+  return { deps, events, finished, comments, logs, approvals, reviewed, dismissals, started, finishedAs, shared };
 }
+
+const judged: CheckRun = { id: 9, status: "completed", external_id: "judged:1:main" };
 
 test("a clean PR gets a successful check run and no comment", async () => {
   const { deps, events, finished, comments, approvals, reviewed } = setup();
@@ -131,7 +141,7 @@ test("an existing comment is updated even when the PR is now clean", async () =>
 test("superseded heads and duplicate deliveries do not create check runs", async () => {
   for (const [options, reason] of [
     [{ pr: { head: { sha: "newer", ref: "feature", repo: null } } }, "superseded"],
-    [{ hasCheck: true }, "already-reviewed"],
+    [{ checks: [judged] }, "already-reviewed"],
     [{ pr: { state: "closed" } }, "closed"],
   ] as const) {
     const { deps, events } = setup(options);
@@ -141,9 +151,70 @@ test("superseded heads and duplicate deliveries do not create check runs", async
 });
 
 test("a re-run reviews again even when a check run exists", async () => {
-  const { deps, events } = setup({ hasCheck: true });
+  const { deps, events } = setup({ checks: [judged] });
   assert.ok("verdict" in (await processJob({ ...job, rerun: true }, deps)));
   assert.deepEqual(events, ["start", "finish", "approve head"]);
+});
+
+test("the check run is created for the PR and its base, and marked as judged when it closes", async () => {
+  const clean = setup();
+  await processJob(job, clean.deps);
+  assert.deepEqual(clean.started, ["started:1:main"]);
+  assert.deepEqual(clean.finishedAs, [{ id: 5, externalId: "judged:1:main" }]);
+
+  const retargeted = setup({ pr: { base: { ref: "release", sha: "base", repo: { full_name: "o/r" } } } });
+  await processJob(job, retargeted.deps);
+  assert.deepEqual(retargeted.started, ["started:1:release"]);
+  assert.deepEqual(retargeted.finishedAs, [{ id: 5, externalId: "judged:1:release" }]);
+
+  const failing = setup({
+    review: async () => {
+      throw new Error("down");
+    },
+  });
+  await processJob(job, failing.deps);
+  assert.deepEqual(failing.finishedAs, [{ id: 5, externalId: "judged:1:main" }]);
+
+  const stopped = setup({ gateSwitch: async () => "off" });
+  await processJob(job, stopped.deps);
+  assert.deepEqual(stopped.finishedAs, [{ id: 5, externalId: "judged:1:main" }]);
+});
+
+test("a draft's check run is not marked as judged, so Ready for review is judged", async () => {
+  const draft = setup({ pr: { draft: true } });
+  await processJob(job, draft.deps);
+  assert.deepEqual(draft.finishedAs, [{ id: 5, externalId: null }]);
+
+  const ready = setup({ checks: [{ id: 5, status: "completed", external_id: "started:1:main" }] });
+  assert.deepEqual(await processJob(job, ready.deps), { verdict: "approve", costUsd: 0.2 });
+  assert.deepEqual(ready.events, ["start", "finish", "approve head"]);
+});
+
+test("only the latest check run on the commit decides whether the PR was judged", async () => {
+  const backToReady = setup({ checks: [judged, { id: 12, status: "completed", external_id: "started:1:main" }] });
+  assert.ok("verdict" in (await processJob(job, backToReady.deps)));
+  const otherPr = setup({ checks: [judged, { id: 12, status: "completed", external_id: "judged:2:main" }] });
+  assert.ok("verdict" in (await processJob(job, otherPr.deps)));
+  const rejudged = setup({ checks: [{ id: 3, status: "completed", external_id: "started:1:main" }, judged] });
+  assert.deepEqual(await processJob(job, rejudged.deps), { skipped: "already-reviewed" });
+});
+
+test("a check run left in progress by a failed attempt is finished instead of skipped", async () => {
+  const { deps, events, finishedAs } = setup({
+    checks: [{ id: 8, status: "in_progress", external_id: "started:1:main" }],
+  });
+  assert.deepEqual(await processJob(job, deps), { verdict: "approve", costUsd: 0.2 });
+  assert.deepEqual(events, ["finish", "approve head"]);
+  assert.deepEqual(finishedAs, [{ id: 8, externalId: "judged:1:main" }]);
+});
+
+test("the other open PRs on the same head commit reach the gate, without this PR", async () => {
+  const alone = setup();
+  await processJob(job, alone.deps);
+  assert.deepEqual(alone.shared, [[]]);
+  const sharing = setup({ pullsWithHead: [4, 1, 9] });
+  await processJob(job, sharing.deps);
+  assert.deepEqual(sharing.shared, [[4, 9]]);
 });
 
 test("a failing review closes the check run as needing a human instead of retrying", async () => {
@@ -290,7 +361,7 @@ test("a switch that cannot be read hands the PR to a human", async () => {
 });
 
 test("skips are logged with their reason", async () => {
-  const { deps, logs } = setup({ hasCheck: true });
+  const { deps, logs } = setup({ checks: [judged] });
   await processJob(job, deps);
   assert.deepEqual(logs, [
     { event: "skipped", repository: "o/r", number: 1, headSha: "head", reason: "already-reviewed" },

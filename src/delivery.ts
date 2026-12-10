@@ -15,14 +15,16 @@ const PullRequestDelivery = z.object({
     "converted_to_draft",
     "labeled",
     "unlabeled",
+    "edited",
   ]),
   installation: Installation,
   repository: Repository,
   pull_request: z.object({ number: z.number().int(), head: z.object({ sha: z.string() }) }),
   label: z.object({ name: z.string() }).optional(),
+  changes: z.object({ base: z.unknown() }).optional(),
 });
 
-const REEVALUATE: readonly string[] = ["converted_to_draft", "labeled", "unlabeled"];
+const REEVALUATE: readonly string[] = ["converted_to_draft", "labeled", "unlabeled", "edited"];
 
 const CheckRunDelivery = z.object({
   action: z.literal("rerequested"),
@@ -65,8 +67,9 @@ export function jobFromDelivery(body: string): Job | null {
     case "pull_request": {
       const parsed = PullRequestDelivery.safeParse(payload);
       if (!parsed.success) return null;
-      const { action, installation, repository, pull_request, label } = parsed.data;
+      const { action, installation, repository, pull_request, label, changes } = parsed.data;
       if ((action === "labeled" || action === "unlabeled") && !label?.name.startsWith(LABEL_PREFIX)) return null;
+      if (action === "edited" && changes?.base === undefined) return null;
       return {
         owner: repository.owner.login,
         repo: repository.name,
@@ -129,15 +132,34 @@ export function mergedFromDelivery(body: string): Merged | null {
   };
 }
 
+export interface CheckRun {
+  id: number;
+  status: string;
+  external_id: string | null;
+}
+
+export function checkIds(pr: { number: number; base: { ref: string } }): { started: string; judged: string } {
+  const key = `${pr.number}:${pr.base.ref}`;
+  return { started: `started:${key}`, judged: `judged:${key}` };
+}
+
+export function latestCheck(runs: CheckRun[]): CheckRun | null {
+  return runs.reduce<CheckRun | null>((latest, run) => (latest && latest.id > run.id ? latest : run), null);
+}
+
 export type Skip = "closed" | "superseded" | "already-reviewed";
 
 export function skipReason(
   job: Job,
-  pr: { state: string; head: { sha: string } },
-  alreadyChecked: boolean,
+  pr: { number: number; state: string; head: { sha: string }; base: { ref: string } },
+  latest: CheckRun | null,
 ): Skip | null {
   if (pr.state !== "open") return "closed";
   if (pr.head.sha !== job.headSha) return "superseded";
-  if (alreadyChecked && !job.rerun) return "already-reviewed";
+  if (latest?.external_id === checkIds(pr).judged && !job.rerun) return "already-reviewed";
   return null;
+}
+
+export function resumableCheck(pr: { number: number; base: { ref: string } }, latest: CheckRun | null): number | null {
+  return latest && latest.status !== "completed" && latest.external_id === checkIds(pr).started ? latest.id : null;
 }

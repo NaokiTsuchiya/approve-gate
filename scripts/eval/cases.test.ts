@@ -22,6 +22,7 @@ test("every case reaches Claude: no machine check decides it, and the model's an
       let reached = 0;
       const { outcome } = await runGate(EVAL_REPOSITORY, c.pr, {
         files: async () => c.files,
+        sharedWith: async () => [],
         fileAt: async () => null,
         standardRules: (set) => loadStandardRules(rulesDir, set),
         review: async (): Promise<ReviewResult> => {
