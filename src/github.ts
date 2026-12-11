@@ -1,3 +1,4 @@
+import type { LabelEvent } from "./checks/checker.ts";
 import type { CheckRun } from "./delivery.ts";
 import { TransientError } from "./errors.ts";
 import type { Annotation, ChangedFile, Outcome } from "./verdict.ts";
@@ -129,8 +130,24 @@ export class GitHub {
         "GET",
         `/commits/${headSha}/check-runs?check_name=${encodeURIComponent(name)}&app_id=${appId}&filter=all&per_page=100&page=${page}`,
       );
-      const batch = json<{ check_runs: CheckRun[] }>(response).check_runs;
-      runs.push(...batch.map(({ id, status, external_id }) => ({ id, status, external_id })));
+      const batch = json<{
+        check_runs: {
+          id: number;
+          status: string;
+          external_id: string | null;
+          conclusion: string | null;
+          output: { summary: string | null };
+        }[];
+      }>(response).check_runs;
+      runs.push(
+        ...batch.map(({ id, status, external_id, conclusion, output }) => ({
+          id,
+          status,
+          external_id,
+          conclusion,
+          summary: output.summary,
+        })),
+      );
       if (batch.length < 100) return runs;
     }
   }
@@ -143,6 +160,30 @@ export class GitHub {
       numbers.push(...batch.filter((pr) => pr.head.sha === headSha).map((pr) => pr.number));
       if (batch.length < 100) return numbers;
     }
+  }
+
+  async labelEvents(number: number): Promise<LabelEvent[]> {
+    const events: (LabelEvent & { id: number })[] = [];
+    for (let page = 1; ; page++) {
+      const response = await this.request("GET", `/issues/${number}/events?per_page=100&page=${page}`);
+      const batch =
+        json<{ id: number; event: string; label?: { name: string }; actor: { login: string; type: string } | null }[]>(
+          response,
+        );
+      for (const { id, event, label, actor } of batch) {
+        if ((event === "labeled" || event === "unlabeled") && label) {
+          events.push({
+            id,
+            action: event,
+            label: label.name,
+            actor: actor?.login ?? null,
+            actorType: actor?.type ?? null,
+          });
+        }
+      }
+      if (batch.length < 100) break;
+    }
+    return events.sort((a, b) => a.id - b.id).map(({ id: _, ...event }) => event);
   }
 
   async startCheck(name: string, headSha: string, externalId: string): Promise<number> {

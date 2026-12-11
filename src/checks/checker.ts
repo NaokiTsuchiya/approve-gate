@@ -1,6 +1,13 @@
 import type { z } from "zod";
 import type { ChangedFile } from "../verdict.ts";
 
+export interface LabelEvent {
+  action: "labeled" | "unlabeled";
+  label: string;
+  actor: string | null;
+  actorType: string | null;
+}
+
 export interface CheckContext {
   title: string;
   body: string;
@@ -10,6 +17,7 @@ export interface CheckContext {
   headRef: string;
   fork: boolean;
   labels: string[];
+  labelEvents: LabelEvent[];
   files: ChangedFile[];
   changedFiles: number;
   sharedWith: number[];

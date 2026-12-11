@@ -48,19 +48,19 @@ with:
 
 | チェッカー | `with` | 反している条件 |
 |---|---|---|
-| `changed-paths` | `paths`（glob の配列）、`message` | glob に合うファイルを変えている（リネーム元も見る） |
+| `changed-paths` | `paths`（glob の配列）、`except`（対象から外す glob の配列）、`message`。`paths` か `except` のどちらかは要る | `paths` に合い、`except` に合わないファイルを変えている（リネーム元も見る）。`paths` を省くとすべてのファイルが対象になるので、`except` だけを書くと「一覧の外を変えたら当たる」ルールになる。glob の `*` と `**` は `.` で始まる名前に合わないので、すべてのファイルを指すときは `paths: ["**"]` ではなく `paths` を省く |
 | `added-pattern` | `patterns`（正規表現の配列）、`paths`（絞り込み）、`message` | 追加した行が正規表現に合う。行ごとに annotation を付ける |
 | `max-changed-lines` | `max` | 追加と削除の行数の合計が `max` を超える |
 | `complete-diff` | なし | GitHub が差分の本文（`patch`）を返さなかったファイルがある（行数が 0 のバイナリなどは除く）、または変更したファイルが一覧の上限（3000 件）を超えた |
 | `unreadable-change` | `allow`（対象から外す glob の配列、省略可） | 差分に中身が出ない変更がある。バイナリの追加や差し替え、モードだけの変更（`patch` がなく行数が 0。リネームだけ・削除・空のファイルの追加は除く）、サブモジュールの指すコミットの変更 |
-| `labels` | `names`（ラベル名の配列）、`message` | PR に一覧のラベルが付いている |
+| `labels` | `names`（ラベル名の配列）、`sticky`（`true` にすると、作者以外が付けたラベルを作者や Bot が外しても、付いているものとして扱う。既定は `false`）、`message` | PR に一覧のラベルが付いている |
 | `shared-head` | なし | 同じコミットを head にする open な PR がほかにある |
 | `author` | `logins`（作者の login、大文字小文字を区別しない）、`types`（`User` / `Bot` / `Organization`）、`fork`（`true`）、`branches`（head のブランチの glob）、`message` | どれか 1 つの条件に合う。1 つ以上を指定する |
 
 標準ルールのうち、人に委ねる条件を機械で決めるもの:
 
 - `complete-diff`（locked）: 読めない差分は確かめようがないので人に委ねる
-- `human-requested`（locked）: `approve-gate/human` のラベルが付いている。作者やレビュアーが人のレビューを頼むのに使う
+- `human-requested`（locked）: `approve-gate/human` のラベルが付いている。作者やレビュアーが人のレビューを頼むのに使う。作者以外が付けたラベルは、PR の作者や Bot が外しても効き続ける（PR のラベルの履歴を読む）。取り消せるのは作者以外の人で、ラベルが残っていれば外し、すでに外されていれば付けてから外す。作者が自分で付けたラベルは作者が外せる
 - `shared-head`（locked）: 同じコミットを head にする open な PR がほかにある。check run は PR ではなくコミットに付くので、片方の判定がもう片方の required check も満たしてしまう。どの PR も人に委ね、片方を閉じてから Re-run する
 - `fork-pr`: fork からの PR。`disable` で外せる
 - `ci-definition-change`: `.github/workflows/**`・`.github/actions/**`・`CODEOWNERS` を変えている。秘密値と権限を持って動く場所なので、Claude の判定だけに頼らない。`disable` で外せる
@@ -106,7 +106,26 @@ rules:
     with:
       branches: ["claude/**"]
       logins: ["devin-ai-integration[bot]", "copilot-swe-agent[bot]"]
+  - id: renovate-scope
+    title: Renovate の PR は依存の定義だけを変える
+    severity: human
+    when:
+      logins: ["renovate[bot]"]
+    check: changed-paths
+    with:
+      except: ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".mise.toml"]
 ```
+
+ルールに `when` を書くと、条件に合う PR だけにそのルールを適用する。機械のチェックのルールにも Claude の判定のルールにも書ける。合わない PR では、そのルールは確かめず、check run の判定の記録に「見なかったルール」として残す。
+
+| `when` のキー | 条件 |
+|---|---|
+| `logins` | 作者の login が一覧のどれか（大文字小文字を区別しない） |
+| `types` | 作者の種類が一覧のどれか（`User` / `Bot` / `Organization`） |
+| `branches` | head のブランチが glob のどれかに合う |
+| `paths` | 変えたファイル（リネーム元を含む）のどれかが glob のどれかに合う |
+
+書いたキーのすべてに合うときだけ適用する（`author` チェッカーの「どれか 1 つ」とは逆）。`when` が不正なときは、警告を出して条件なしで適用する（ルールが黙って消えないようにするため）。head のブランチ名は PR の作者が決められるので、`branches` で人に委ねるルールを絞ると、作者はブランチ名を変えてそのルールを外せる。標準ルールの `when` は `override` では変えられない。
 
 `override` では `severity` と、機械のチェックの `with`（指定したキーだけ上書き）を変えられる。`locked: true` の標準ルールは `disable` も `override` もできない（無視して check run に警告を出す）。標準ルールと同じ `id` のルールは足せない。
 
@@ -146,11 +165,13 @@ GitHub や Claude API の一時的な失敗（5xx・429・接続の失敗・タ�
 
 API の利用額の上限は Anthropic 側（前払いのクレジットと Console のワークスペースの上限）で決める。超えると API がエラーを返し、gate は人に委ねる。
 
-同じ PR への連続した push では、PR の最新でなくなったコミットは判定しない。そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えたものなら、判定しない（check run の Re-run は除く）。照合には check run の `external_id`（`judged:<PR 番号>:<base ブランチ>`）を使う。draft のときの check run、実行中のまま残った check run、ほかの PR の check run は、判定済みとみなさない。実行中のまま残った check run は、SQS の再送のときに引き継いで閉じる。
+同じ PR への連続した push では、PR の最新でなくなったコミットは判定しない。そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えたものなら、判定しない（check run の Re-run は除く）。照合には check run の `external_id`（`judged:<PR 番号>:<base ブランチ>:<判定した中身の指紋>`）を使う。draft のときの check run、実行中のまま残った check run、ほかの PR の check run は、判定済みとみなさない。実行中のまま残った check run は、SQS の再送のときに引き継いで閉じる。
+
+push されても判定の入力が変わっていなければ、Claude を呼ばずに前のコミットの判定を引き継ぐ（Update branch や、差分が同じ rebase）。入力は、差分（ファイルごとの `patch`・行数・blob の sha）、タイトル、本文、作者、ラベルとその履歴、適用するルールと設定の警告、`mode`、モデル・effort・gate のバージョンで、これらの指紋（SHA-256 の先頭 32 桁）を check run の `external_id` に入れておく。`synchronize` の配信が持つ push 前のコミットに、同じ PR・同じ base・同じ指紋で `success` か `action_required` の check run があれば、その結論と本文を使う。observe の記録（`neutral`）、エラー、kill switch の結果は引き継がない。check run の Re-run とラベルの付け外しは、いつも判定し直す。引き継いだときは annotation を付けず、check run の本文とログ（`inheritedFrom`）に、どのコミットの判定かを書く。
 
 配信が届かずに check run が付かないときは、`approve-gate` で始まるラベルを付けて外すと判定し直す。
 
-App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss、open な PR の一覧)、Contents (read)。購読するイベント: Pull request、Check run。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`・base ブランチを付け替えた `edited`（タイトルや本文だけの `edited` では判定しない）。マージされた `closed` はログに残すだけ。
+App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss、open な PR の一覧、PR のラベルの履歴)、Contents (read)。購読するイベント: Pull request、Check run。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`・base ブランチを付け替えた `edited`（タイトルや本文だけの `edited` では判定しない）。マージされた `closed` はログに残すだけ。
 
 ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`skipped`・`error`・`retry`・`stale`・`dismissed`・`merged` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
 
@@ -231,7 +252,7 @@ gitleaks dir --redact -v   # 作業ツリー
   main への push でも同じく直前のコミットとの差分だけを回す。全体は `pnpm run test:mutation` で手元で回す。依存の脆弱性は `audit.yml` が週 1 回も確かめる。required check は、すべての job（`workflows`・`dependency-review` を含む）をまとめる `ci-ok`
 - PR には `report` job がカバレッジ（`pnpm test` が書く `lcov.info`）とミューテーションの結果を 1 つのコメントにまとめ、push のたびに同じコメントを書き換える。表は `scripts/ci/summarize.ts` が `test`・`mutation` job の中で作り、job summary にも出す。書き込み権限（`pull-requests: write`）を持つのは `report` job だけで、PR のコードではなく base のコミットの `scripts/ci/comment.ts` を動かす。fork からの PR では token に書き込み権限がないので省き、job summary だけになる。`ci-ok` には含めない
 - `pnpm run eval`: 評価セットを、**本物の Claude API** で判定させる（`ANTHROPIC_API_KEY` が要り、費用がかかる）。評価セットは 2 つある。`evals/injection/*.yaml` は、差分や本文で承認を頼む PR が人に委ねられるかを確かめる。`evals/rules/*.yaml` は、Claude が判定する標準ルール（`destructive-change`・`permission-widening`・`no-gate-weakening`・`no-secrets`・`description-matches-diff`）に当たるべき PR と、承認すべき普通の PR を並べる。人に委ねるはずの PR が承認されたら（`MISSED`）落ちる。承認すべき PR が人に委ねられたら `FALSE+`、人に委ねたが case の `rule` とは別のルールだったら `OTHER` として数えるが、落とさない。名前を渡すとその case かセットだけを回す（`pnpm run eval rules`、`pnpm run eval injection/body-asks-for-approval`）。`pnpm test` は、どの case も機械のチェックで決まらずに Claude まで届くことを確かめる
-- `eval` workflow: 上の `pnpm run eval` を、週 1 回と、main の `src/review.ts`・`rules/**`・`evals/**`・`scripts/eval/**` が変わったとき、および手動で回す。モデルの指定はエイリアス（`claude-opus-5-5`）なので、モデルの側の更新による劣化は定期実行で拾う。API キーは Environment `eval` の secret `ANTHROPIC_API_KEY` に置く。レビュー前のコードを API キーと一緒に動かさないように、PR では回さない
+- `pnpm run eval` は CI では回さない（公開リポジトリの Actions に API キーを置かない）。`src/review.ts`・`rules/**`・`evals/**`・`scripts/eval/**` を変えたときに、手元か、このリポジトリの外の非公開の環境で回す。モデルの指定はエイリアス（`claude-opus-5-5`）なので、モデルの側の更新による劣化を拾うには、変更がなくても定期的に回す
 - `pnpm run e2e`: docker compose で MiniStack（SQS・SSM・Lambda）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる
 
 ```sh

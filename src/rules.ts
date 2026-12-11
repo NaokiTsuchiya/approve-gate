@@ -1,5 +1,6 @@
 import { parse as parseYaml } from "yaml";
 import { parseCheck } from "./checks/index.ts";
+import { parseWhen, type When } from "./when.ts";
 
 export type Severity = "human" | "warning";
 
@@ -11,6 +12,7 @@ export interface Rule {
   body: string;
   source: "standard" | "repository";
   check?: CheckSpec;
+  when?: When;
 }
 
 export interface CheckSpec {
@@ -54,6 +56,7 @@ export function parseRuleFile(text: string): Omit<Rule, "source"> {
     locked: meta.locked === true,
     body: match.body.trim(),
     ...(meta.check === undefined ? {} : { check: parseCheck(meta.check, meta.with) }),
+    ...(meta.when === undefined ? {} : { when: parseWhen(meta.when) }),
   };
 }
 
@@ -85,6 +88,12 @@ export function parseRepoConfig(text: string | null): { config: RepoConfig; warn
         warnings.push(`rules.${entry.id}: ${(error as Error).message}`);
         continue;
       }
+      let when: When | undefined;
+      try {
+        when = entry.when === undefined ? undefined : parseWhen(entry.when);
+      } catch (error) {
+        warnings.push(`rules.${entry.id}: ${(error as Error).message}。条件なしで、すべての PR に適用する`);
+      }
       config.rules.push({
         id: entry.id,
         title: typeof entry.title === "string" ? entry.title : entry.id,
@@ -93,6 +102,7 @@ export function parseRepoConfig(text: string | null): { config: RepoConfig; warn
         body: typeof entry.description === "string" ? entry.description.trim() : "",
         source: "repository",
         ...(check ? { check } : {}),
+        ...(when ? { when } : {}),
       });
     }
   }

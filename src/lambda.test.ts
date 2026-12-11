@@ -54,7 +54,7 @@ const delivery = (messageId: string) => ({
   }),
 });
 
-function addPullRequest(github: import("../fakes/github.ts").FakeGitHub) {
+function addPullRequest(github: import("../fakes/github.ts").FakeGitHub, headSha = "head") {
   github.addPullRequest(
     "o",
     "r",
@@ -65,7 +65,7 @@ function addPullRequest(github: import("../fakes/github.ts").FakeGitHub) {
       draft: false,
       state: "open",
       user: { login: "a", type: "User" },
-      head: { sha: "head", ref: "feature", repo: { full_name: "o/r" } },
+      head: { sha: headSha, ref: "feature", repo: { full_name: "o/r" } },
       base: { sha: "ba5e".repeat(10), ref: "main", repo: { full_name: "o/r" } },
       labels: [],
       changed_files: 1,
@@ -98,6 +98,42 @@ test("the handler wires SSM secrets, the GitHub App token and Claude into the wo
       logs.map((l) => l.verdict ?? l.reason),
       ["approve", "already-reviewed"],
     );
+  }));
+
+test("a push with the same diff carries the verdict over from the commit it replaced", () =>
+  withFakes(async ({ github, anthropic }) => {
+    addPullRequest(github);
+    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const logs: Record<string, unknown>[] = [];
+    const handler = createHandler(env, ssm, (entry) => logs.push(entry));
+    await handler({ Records: [delivery("m1")] }, context);
+
+    addPullRequest(github, "head2");
+    const push = {
+      messageId: "m2",
+      body: JSON.stringify({
+        action: "synchronize",
+        before: "head",
+        installation: { id: 7 },
+        repository: { name: "r", owner: { login: "o" } },
+        pull_request: { number: 3, head: { sha: "head2" } },
+      }),
+    };
+    assert.deepEqual(await handler({ Records: [push] }, context), { batchItemFailures: [] });
+
+    assert.equal(anthropic.requests.length, 1);
+    const [first, second] = github.checkRuns;
+    assert.deepEqual([second?.head_sha, second?.conclusion], ["head2", "success"]);
+    assert.equal(second?.external_id, first?.external_id);
+    assert.match(second?.output.summary ?? "", /^差分・タイトル・本文・ルールが head のときと同じなので/);
+    assert.deepEqual(
+      logs.map((l) => [l.verdict, l.inheritedFrom, l.costUsd]),
+      [
+        ["approve", null, 0.18],
+        ["approve", "head", 0],
+      ],
+    );
+    assert.equal(github.reviews("o", "r", 3).at(-1)?.commit_id, "head2");
   }));
 
 test("a failed SSM read fails the record and is retried on the next delivery", () =>

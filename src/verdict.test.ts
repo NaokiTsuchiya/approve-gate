@@ -10,6 +10,7 @@ import {
   type Finding,
   GATE_CONFIG_PATH,
   humanOutcome,
+  inheritedOutcome,
   observed,
   shouldComment,
   withAudit,
@@ -179,6 +180,8 @@ test("the audit record names the commit, the base and its config, the rules look
     configSha: "c1",
     checked: ["a", "b"],
     reviewed: ["c"],
+    skipped: [],
+    inheritedFrom: null,
     model: "claude-x",
     effort: "medium",
     version: "v1",
@@ -197,9 +200,70 @@ test("the audit record names the commit, the base and its config, the rules look
     "- Claude が見たルール: なし（Claude は呼んでいない）",
     "- approve-gate のバージョン: `v1`",
   ]);
+  assert.deepEqual(auditLines({ ...audit, skipped: ["d", "e"] }), [
+    "- 判定したコミット: `h1`",
+    "- base: `main`（設定を読んだコミット: `c1`）",
+    "- 機械のチェックで見たルール: `a`, `b`",
+    "- Claude が見たルール: `c`（`claude-x`、effort `medium`）",
+    "- 条件（when）に合わないので見なかったルール: `d`, `e`",
+    "- approve-gate のバージョン: `v1`",
+  ]);
   const outcome = humanOutcome("理由");
   assert.deepEqual(withAudit(outcome, audit), {
     ...outcome,
     summary: ["理由", "", "### 判定の記録", ...auditLines(audit)].join("\n"),
   });
+});
+
+test("a carried-over verdict keeps the earlier conclusion and summary, says where it came from, and drops the old record", () => {
+  const note = (from: string) =>
+    `差分・タイトル・本文・ルールが ${from} のときと同じなので、そのときの判定を引き継いだ。Claude は呼んでいない。`;
+  assert.deepEqual(inheritedOutcome({ conclusion: "success", summary: "ok" }, "c1"), {
+    verdict: "approve",
+    conclusion: "success",
+    title: "承認",
+    summary: `${note("c1")}\n\nok`,
+    annotations: [],
+  });
+  assert.deepEqual(inheritedOutcome({ conclusion: "action_required", summary: "理由" }, "c1"), {
+    verdict: "needs_human",
+    conclusion: "action_required",
+    title: "人に委ねる",
+    summary: `${note("c1")}\n\n理由`,
+    annotations: [],
+  });
+
+  const recorded = "要約\n\n### 参考\n- x\n\n### 判定の記録\n- 判定したコミット: `c1`";
+  assert.equal(
+    inheritedOutcome({ conclusion: "success", summary: recorded }, "c1").summary,
+    `${note("c1")}\n\n要約\n\n### 参考\n- x`,
+  );
+
+  const twice = `${note("c1")}\n\n要約\n\n### 判定の記録\n- 判定したコミット: \`c2\``;
+  assert.equal(inheritedOutcome({ conclusion: "success", summary: twice }, "c2").summary, `${note("c2")}\n\n要約`);
+
+  const bare = "\n\n### 判定の記録\n- a";
+  assert.equal(inheritedOutcome({ conclusion: "success", summary: bare }, "c1").summary, `${note("c1")}\n\n`);
+
+  const quoted = "### 判定の記録 と書いた要約\n\n### 判定の記録\n- a\n\n### 判定の記録\n- b";
+  assert.equal(
+    inheritedOutcome({ conclusion: "success", summary: quoted }, "c1").summary,
+    `${note("c1")}\n\n### 判定の記録 と書いた要約\n\n### 判定の記録\n- a`,
+  );
+});
+
+test("the audit record says when the verdict was carried over from an earlier commit", () => {
+  const lines = auditLines({
+    headSha: "h2",
+    baseRef: "main",
+    configSha: "c1",
+    checked: ["a"],
+    reviewed: [],
+    skipped: [],
+    inheritedFrom: "h1",
+    model: null,
+    effort: "medium",
+    version: "v1",
+  });
+  assert.equal(lines[3], "- Claude が見たルール: なし（`h1` の判定を引き継いだ）");
 });

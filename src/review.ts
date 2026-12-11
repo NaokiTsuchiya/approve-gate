@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
+import type { LabelEvent } from "./checks/checker.ts";
 import { TransientError } from "./errors.ts";
 import type { Rule } from "./rules.ts";
 import type { ChangedFile, Finding } from "./verdict.ts";
@@ -40,6 +41,7 @@ export interface PullRequestContext {
   headRef: string;
   fork: boolean;
   labels: string[];
+  labelEvents: LabelEvent[];
   files: ChangedFile[];
   changedFiles: number;
   sharedWith: number[];
