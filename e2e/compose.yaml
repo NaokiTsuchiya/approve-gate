@@ -2,7 +2,7 @@ name: approve-gate-e2e
 
 services:
   aws:
-    image: ministackorg/ministack:1.5.47@sha256:29ec27bc2b9d0f0ea42e39b074a98305659ba17d2af3891f0415f0768ceee861
+    image: ministackorg/ministack:1.6.0@sha256:002b85c32d9a2ef07d3ee647c04268efdf38dd8967cba6c93d64d78a81de22d5
     ports:
       - "4566:4566"
     environment:
