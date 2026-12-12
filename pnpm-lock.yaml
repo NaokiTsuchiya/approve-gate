@@ -195,7 +195,7 @@ importers:
         version: 1.18.0(zod@4.6.7)
       '@aws-sdk/client-ssm':
         specifier: ^3.1177.0
-        version: 3.1186.0
+        version: 3.1187.0
       '@octokit/auth-app':
         specifier: ^8.3.1
         version: 8.3.1
@@ -216,11 +216,11 @@ importers:
         version: 4.6.7
     devDependencies:
       '@aws-sdk/client-lambda':
-        specifier: 3.1186.0
-        version: 3.1186.0
+        specifier: 3.1187.0
+        version: 3.1187.0
       '@aws-sdk/client-sqs':
-        specifier: 3.1186.0
-        version: 3.1186.0
+        specifier: 3.1187.0
+        version: 3.1187.0
       '@biomejs/biome':
         specifier: 2.6.10
         version: 2.6.10
@@ -257,16 +257,16 @@ packages:
       zod:
         optional: true
 
-  '@aws-sdk/client-lambda@3.1186.0':
-    resolution: {integrity: sha512-uaIJr8mFtJpRAi7uDL4yjyP3d3IXNF+KtFqB/w+79EH4ZIqngHgXtwKTKxt4KUw/Z7pfbPIDEHWZjeIXICKl4w==}
+  '@aws-sdk/client-lambda@3.1187.0':
+    resolution: {integrity: sha512-yOdrwxCGligmCfObxXmzh3uCeL31no7IJiSCTSs76WaWwdG3Zo1NUlyKemEsWkPEn+rzX8cMjJHxYMcXfHWkRg==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/client-sqs@3.1186.0':
-    resolution: {integrity: sha512-qTo6XMXK+n/VE1PlOuVOADyjwNw7ERL4v4S+ylkEqhu4L3ycya7FsdokrOvqy/0HvYnrHJglfhwxl9HXWX/RrA==}
+  '@aws-sdk/client-sqs@3.1187.0':
+    resolution: {integrity: sha512-+aLADf0nGDlZ3O7q2ZQUzIiANDB5WYyj3RxOSgAF2VlXht4QpbhC5zo2YiHRHBs36HXqgLqiHTF5+DeirV7h6w==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/client-ssm@3.1186.0':
-    resolution: {integrity: sha512-lhOk/9q2nBZdY8eZDAKshxsY74uCoSN/NHtNkuY02nTyTQaUx5J1kFJuQ+zb2SwTDqDbGEwktPnBmB8vUwtcXw==}
+  '@aws-sdk/client-ssm@3.1187.0':
+    resolution: {integrity: sha512-1qrnubLEa5wZwXTDGzdZvRnj3ZDJ0gmUsnTqahe+f5QQefYCs1L4/fY7rL8XmcsgE3BauXvRgpd0WGZg+minbw==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/core@3.981.3':
@@ -1738,7 +1738,7 @@ snapshots:
     optionalDependencies:
       zod: 4.6.7
 
-  '@aws-sdk/client-lambda@3.1186.0':
+  '@aws-sdk/client-lambda@3.1187.0':
     dependencies:
       '@aws-sdk/core': 3.981.3
       '@aws-sdk/credential-provider-node': 3.972.101
@@ -1749,7 +1749,7 @@ snapshots:
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/client-sqs@3.1186.0':
+  '@aws-sdk/client-sqs@3.1187.0':
     dependencies:
       '@aws-sdk/core': 3.981.3
       '@aws-sdk/credential-provider-node': 3.972.101
@@ -1761,7 +1761,7 @@ snapshots:
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/client-ssm@3.1186.0':
+  '@aws-sdk/client-ssm@3.1187.0':
     dependencies:
       '@aws-sdk/core': 3.981.3
       '@aws-sdk/credential-provider-node': 3.972.101
