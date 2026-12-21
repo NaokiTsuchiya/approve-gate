@@ -29,8 +29,8 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@aws-sdk/client-lambda": "3.1192.0",
-    "@aws-sdk/client-sqs": "3.1192.0",
+    "@aws-sdk/client-lambda": "3.1193.0",
+    "@aws-sdk/client-sqs": "3.1193.0",
     "@biomejs/biome": "2.6.11",
     "@octokit/openapi-types": "29.0.1",
     "@stryker-mutator/core": "10.1.1",
