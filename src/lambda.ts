@@ -6,7 +6,7 @@ import { request } from "@octokit/request";
 import { z } from "zod";
 import { flagClient, readSwitch } from "./flags.ts";
 import { GitHub } from "./github.ts";
-import { review } from "./review.ts";
+import { MODEL, review } from "./review.ts";
 import { loadStandardRules } from "./standard-rules.ts";
 import { readVersion } from "./version.ts";
 import { processRecords, type SqsRecord, type WorkerDeps } from "./worker.ts";
@@ -90,6 +90,7 @@ export function createHandler(
 
   const deps: WorkerDeps = {
     appId: config.GITHUB_APP_ID,
+    model: MODEL,
     effort: config.REVIEW_EFFORT,
     version: readVersion(resolve(rulesDir, "..", "version")),
     async github(job) {

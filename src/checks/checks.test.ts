@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Rule } from "../rules.ts";
 import type { ChangedFile } from "../verdict.ts";
-import { addedLines } from "./checker.ts";
+import { addedLines, type LabelEvent } from "./checker.ts";
 import { checkerNames, parseCheck, runChecks } from "./index.ts";
+import { stillRequested } from "./labels.ts";
 
 const context = (files: ChangedFile[]) => ({
   title: "t",
@@ -13,6 +14,7 @@ const context = (files: ChangedFile[]) => ({
   headRef: "feature",
   fork: false,
   labels: [],
+  labelEvents: [],
   baseRef: "main",
   files,
   changedFiles: files.length,
@@ -53,6 +55,38 @@ test("changed-paths matches globs on new and previous names", () => {
       ["archive/002.sql", "db/migrations/002.sql を変えている", "check"],
     ],
   );
+});
+
+test("changed-paths with except hits what lies outside the list, including dotfiles and the old name of a rename", () => {
+  const files: ChangedFile[] = [
+    { filename: "pnpm-lock.yaml", additions: 1, deletions: 1 },
+    { filename: "packages/a/package.json", additions: 1, deletions: 1 },
+    { filename: ".github/workflows/ci.yml", additions: 1, deletions: 0 },
+    { filename: "src/a.ts", additions: 1, deletions: 0 },
+    { filename: "package.json", previous_filename: "src/old.json", additions: 0, deletions: 0 },
+  ];
+  const outside = runChecks(
+    [rule("changed-paths", { except: ["pnpm-lock.yaml", "package.json", "**/package.json"] })],
+    context(files),
+  );
+  assert.deepEqual(
+    outside.map((f) => [f.path, f.message]),
+    [
+      [".github/workflows/ci.yml", ".github/workflows/ci.yml を変えている"],
+      ["src/a.ts", "src/a.ts を変えている"],
+      ["package.json", "src/old.json を変えている"],
+    ],
+  );
+
+  const both = runChecks([rule("changed-paths", { paths: ["src/**"], except: ["src/old.json"] })], context(files));
+  assert.deepEqual(
+    both.map((f) => f.path),
+    ["src/a.ts"],
+  );
+
+  assert.throws(() => parseCheck("changed-paths", {}), /paths か except のどちらかを指定する/);
+  assert.throws(() => parseCheck("changed-paths", { message: "m" }), /paths か except のどちらかを指定する/);
+  assert.throws(() => parseCheck("changed-paths", { except: [] }), /except/);
 });
 
 test("added-pattern reports matching added lines, optionally only in some paths", () => {
@@ -228,6 +262,77 @@ test("labels reports each listed label the PR carries", () => {
   assert.equal(runChecks([rule("labels", { names: ["wip"], message: "WIP" })], labelled)[0]?.message, "WIP");
   assert.throws(() => parseCheck("labels", { names: [] }), /names/);
   assert.throws(() => parseCheck("labels", { names: [""] }), /names\.0/);
+  assert.deepEqual(parseCheck("labels", { names: ["x"] }).params, { names: ["x"], sticky: false });
+});
+
+const event = (action: LabelEvent["action"], actor: string | null, actorType: string | null = "User", label = "h") => ({
+  action,
+  label,
+  actor,
+  actorType,
+});
+
+test("a request for a human stays until someone other than the author or a bot takes the label off", () => {
+  const still = (events: LabelEvent[]) => stillRequested("h", events, "Author");
+  assert.equal(still([]), false);
+  assert.equal(still([event("labeled", "reviewer")]), true);
+  assert.equal(still([event("labeled", "reviewer"), event("unlabeled", "author")]), true);
+  assert.equal(still([event("labeled", "reviewer"), event("unlabeled", "helper[bot]", "Bot")]), true);
+  assert.equal(still([event("labeled", "reviewer"), event("unlabeled", null, null)]), true);
+  assert.equal(still([event("labeled", "reviewer"), event("unlabeled", "reviewer")]), false);
+  assert.equal(still([event("labeled", "reviewer"), event("unlabeled", "other")]), false);
+  assert.equal(still([event("labeled", "helper[bot]", "Bot"), event("unlabeled", "AUTHOR")]), true);
+  assert.equal(still([event("labeled", null, null)]), true);
+
+  assert.equal(still([event("labeled", "AUTHOR")]), false);
+  assert.equal(still([event("labeled", "author"), event("unlabeled", "author")]), false);
+  assert.equal(still([event("labeled", "reviewer"), event("unlabeled", "author"), event("labeled", "author")]), true);
+  assert.equal(
+    still([event("labeled", "reviewer"), event("unlabeled", "reviewer"), event("labeled", "author")]),
+    false,
+  );
+  assert.equal(
+    still([
+      event("labeled", "reviewer"),
+      event("unlabeled", "reviewer"),
+      event("labeled", "x"),
+      event("unlabeled", "author"),
+    ]),
+    true,
+  );
+
+  assert.equal(still([event("labeled", "reviewer", "User", "other")]), false);
+  assert.equal(still([event("labeled", "reviewer"), event("unlabeled", "reviewer", "User", "other")]), true);
+});
+
+test("a sticky label still counts after the author takes it off; a plain one does not", () => {
+  const removed = {
+    ...context([]),
+    author: "author",
+    labels: ["wip"],
+    labelEvents: [
+      event("labeled", "reviewer"),
+      event("unlabeled", "author"),
+      event("labeled", "reviewer", "User", "wip"),
+    ],
+  };
+  const sticky = runChecks([rule("labels", { names: ["h", "wip", "absent"], sticky: true, message: "M" })], removed);
+  assert.deepEqual(
+    sticky.map((f) => [f.path, f.line, f.message]),
+    [
+      [
+        "",
+        null,
+        "ラベル h は外されているが、付けたのが作者以外で、外したのが作者か Bot なので、人のレビューの依頼は残っている。取り消すには、作者以外の人がラベルを付けてから外す",
+      ],
+      ["", null, "M"],
+    ],
+  );
+  assert.deepEqual(
+    runChecks([rule("labels", { names: ["h", "wip"] })], removed).map((f) => f.message),
+    ["ラベル wip が付いている"],
+  );
+  assert.deepEqual(runChecks([rule("labels", { names: ["h"], sticky: false })], removed), []);
 });
 
 test("author reports once with every condition the PR meets", () => {

@@ -20,6 +20,7 @@ const emptyContext = {
   headRef: "",
   fork: false,
   labels: [],
+  labelEvents: [],
   baseRef: "main",
   sharedWith: [],
 } satisfies Omit<CheckContext, "files" | "changedFiles">;

@@ -28,9 +28,9 @@ flowchart TD
 4. check run を「実行中」で作る。前の試行が実行中のまま残した check run があれば、それを引き継ぐ
 5. kill switch（AppConfig の feature flag）を読む。`stop_gate` なら Claude を呼ばずに人に委ねる（10 へ）
 6. base ブランチの先端のコミットを引き、設定 `.github/approve-gate.yml` を**そのコミット**から読んで、標準ルールと合成する。PR の `base.sha` は base ブランチが進んでも追随しないので使わない
-7. draft なら、判定せずに `neutral` で終える
+7. draft なら、判定せずに `neutral` で終える。`when` の条件に合わないルールは、ここで外す
 8. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分が読めるか、差分の大きさ、gate の設定や CI の定義の変更、形の決まった秘密値、見えない文字、バイナリやサブモジュール、ラベル、作者や fork、head のコミットをほかの PR と共有していないかなど）
-9. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する。残りのルール（`check` なし）と差分を Claude に渡し、ルールの 1 つずつについて、反しているかどうかと、反している箇所を返させる
+9. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する。push の配信で、push 前のコミットに同じ入力（指紋）の判定があれば、Claude を呼ばずにその判定を引き継ぐ。残りのルール（`check` なし）と差分を Claude に渡し、ルールの 1 つずつについて、反しているかどうかと、反している箇所を返させる
 10. 両方の結果をまとめて判定する。observe モード（リポジトリの `mode`、または kill switch の `observe_all`）なら結論を `neutral` に変える
 11. check run に書いて閉じる
 12. PR を読み直す。判定の間に head が進んだ、base が付け替えられた、PR が閉じられた、のどれかなら、PR にはこれ以上触らない
@@ -58,13 +58,14 @@ Claude に読ませられない差分は、Claude に渡さずに人に委ねる
 
 ### 判定は PR と base ごとに持つ
 
-check run は PR ではなくコミットに付き、required check はそのコミットの最新の check run で決まる。判定は「どの PR を、どの base に対して見たか」で変わる（設定は base から読み、差分も base で変わる）ので、gate は check run の `external_id` に PR 番号と base ブランチを書き、次のように扱う。
+check run は PR ではなくコミットに付き、required check はそのコミットの最新の check run で決まる。判定は「どの PR を、どの base に対して見たか」で変わる（設定は base から読み、差分も base で変わる）ので、gate は check run の `external_id` に PR 番号と base ブランチ、判定した中身の指紋を書き、次のように扱う。
 
 | 状況 | 扱い |
 |---|---|
 | draft のときの `neutral` の check run がある | 判定済みとみなさない。Ready for review で判定する |
 | 実行中のまま残った check run がある（Lambda のタイムアウトなど） | 判定済みとみなさない。SQS の再送で引き継いで閉じる |
 | base ブランチを付け替えた | 同じコミットを判定し直す |
+| push されたが、判定の入力（差分・タイトル・本文・ルールなど）が push 前のコミットの判定と同じ | Claude を呼ばず、push 前のコミットの `success` / `action_required` を引き継ぐ |
 | 同じコミットを head にする open な PR がほかにある | どの PR も人に委ねる（`shared-head`）。1 つの check run で 2 つの PR の判定は分けられない |
 
 これがないと、緩い設定を置いたブランチを base にして判定を通し、同じコミットで main 向けの PR を開く（または base を付け替える）ことで、base から読む設定の保証をすり抜けられる。
@@ -77,7 +78,7 @@ approve は、同じコミットの判定し直し（Re-run・ラベル・draft 
 
 | 手段 | 範囲 | 効果 |
 |---|---|---|
-| `approve-gate/human` のラベル | PR | その PR を人に委ねる（locked のルール `human-requested`） |
+| `approve-gate/human` のラベル | PR | その PR を人に委ねる（locked のルール `human-requested`）。作者以外が付けたラベルは、PR の作者や Bot が外しても効き続ける |
 | `.github/approve-gate.yml` の `mode: observe` | リポジトリ | 判定を `neutral` で記録するだけにする |
 | kill switch（AppConfig の feature flag） | gate 全体 | `observe_all` で全リポジトリを observe に、`stop_gate` で Claude を呼ばずにすべて人に委ねる。効くまで extension の取り直しの間隔（15 秒を勧める）かかる |
 | SQS → Lambda のイベントソースマッピングを無効にする | gate 全体 | gate を動かさない。コードが壊れていても効く。check run が付かないので required なら Pending で止まる |
@@ -109,7 +110,7 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 
 | `event` | 内容 |
 |---|---|
-| `verdict` | 判定 1 件。`repository`・`number`・`headSha`・`rerun`・`switch`・`mode`・`verdict`・`conclusion`・`rules`（当たったルールの id）・`cleared`（Claude が確かめて、反していないと返したルールの id）・`configSha`（設定を読んだ base ブランチのコミット）・`model`（応答したモデル。Claude を呼んでいなければ null）・`effort`・`version`（gate のバージョン）・`author`・`authorType`・`fork`・`costUsd`・`durationMs` |
+| `verdict` | 判定 1 件。`repository`・`number`・`headSha`・`rerun`・`switch`・`mode`・`verdict`・`conclusion`・`rules`（当たったルールの id）・`cleared`（Claude が確かめて、反していないと返したルールの id）・`configSha`（設定を読んだ base ブランチのコミット）・`inheritedFrom`（判定を引き継いだ元のコミット。引き継いでいなければ null。引き継いだときは `rules` と `cleared` が空になる）・`model`（応答したモデル。Claude を呼んでいなければ null）・`effort`・`version`（gate のバージョン）・`author`・`authorType`・`fork`・`costUsd`・`durationMs` |
 | `skipped` | 判定しなかった理由（`closed`・`superseded`・`already-reviewed`） |
 | `stale` | 判定の間に PR が変わったので、approve・dismiss・コメントをしなかった。`reason` は `head`・`base`・`closed` |
 | `retry` | 一時的な失敗なので SQS の再試行に回した。`receiveCount` はその配信の受信回数 |
@@ -170,6 +171,7 @@ Claude の応答を待つ間に push されると、古いコミットのジョ�
 | `src/checks/` | 機械のチェッカー（1 ファイル 1 チェッカー、`index.ts` に登録） |
 | `evals/injection/` / `evals/rules/` / `scripts/eval/` | プロンプトインジェクションの評価セット、ルールそのものの評価セット（当たるべき例と承認すべき例）、本物の Claude API で回す `pnpm run eval` |
 | `src/rules.ts` / `src/standard-rules.ts` | ルールの読み込みと合成 |
+| `src/when.ts` | ルールの適用条件（`when`）の検証と判定 |
 | `src/review.ts` | Claude へのプロンプトと、構造化された応答 |
 | `src/verdict.ts` | 結論の決定、annotation とコメントの本文、判定の記録 |
 | `src/version.ts` | ビルドが zip に入れる `version` ファイルの読み込み |

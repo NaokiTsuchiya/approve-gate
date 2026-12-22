@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import type { CheckContext } from "./checks/checker.ts";
 import { runChecks } from "./checks/index.ts";
 import { loadStandardRules } from "./standard-rules.ts";
 import type { ChangedFile } from "./verdict.ts";
@@ -52,7 +53,7 @@ test("rules are sorted by file name whatever order the directory lists them in",
   );
 });
 
-function hits(id: string, files: ChangedFile[]): (string | number | null)[][] {
+function hits(id: string, files: ChangedFile[], extra: Partial<CheckContext> = {}): (string | number | null)[][] {
   const rules = (loadStandardRules(rulesDir, "standard") ?? []).filter((rule) => rule.id === id);
   assert.equal(rules.length, 1, id);
   return runChecks(rules, {
@@ -63,10 +64,12 @@ function hits(id: string, files: ChangedFile[]): (string | number | null)[][] {
     headRef: "feature",
     fork: false,
     labels: [],
+    labelEvents: [],
     baseRef: "main",
     files,
     changedFiles: files.length,
     sharedWith: [],
+    ...extra,
   }).map((finding) => [finding.path, finding.line]);
 }
 
@@ -75,6 +78,18 @@ const touched = (filename: string): ChangedFile => ({
   additions: 1,
   deletions: 0,
   patch: "@@ -0,0 +1 @@\n+x",
+});
+
+test("the bundled human label is locked and keeps asking for a human after the author takes it off", () => {
+  const rule = loadStandardRules(rulesDir, "standard")?.find((r) => r.id === "human-requested");
+  assert.equal(rule?.locked, true);
+  assert.deepEqual(hits("human-requested", [], { labels: ["approve-gate/human"] }), [["", null]]);
+  const added = { action: "labeled" as const, label: "approve-gate/human", actor: "reviewer", actorType: "User" };
+  const removedByAuthor = { ...added, action: "unlabeled" as const, actor: "a" };
+  assert.deepEqual(hits("human-requested", [], { labelEvents: [added, removedByAuthor] }), [["", null]]);
+  const removedByReviewer = { ...added, action: "unlabeled" as const };
+  assert.deepEqual(hits("human-requested", [], { labelEvents: [added, removedByReviewer] }), []);
+  assert.deepEqual(hits("human-requested", []), []);
 });
 
 test("the bundled set hands changes to CI definitions and CODEOWNERS to a human", () => {

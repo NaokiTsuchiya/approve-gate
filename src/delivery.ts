@@ -22,6 +22,7 @@ const PullRequestDelivery = z.object({
   pull_request: z.object({ number: z.number().int(), head: z.object({ sha: z.string() }) }),
   label: z.object({ name: z.string() }).optional(),
   changes: z.object({ base: z.unknown() }).optional(),
+  before: z.string().optional(),
 });
 
 const REEVALUATE: readonly string[] = ["converted_to_draft", "labeled", "unlabeled", "edited"];
@@ -44,6 +45,7 @@ export interface Job {
   installationId: number;
   headSha: string;
   rerun: boolean;
+  before: string | null;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -67,7 +69,7 @@ export function jobFromDelivery(body: string): Job | null {
     case "pull_request": {
       const parsed = PullRequestDelivery.safeParse(payload);
       if (!parsed.success) return null;
-      const { action, installation, repository, pull_request, label, changes } = parsed.data;
+      const { action, installation, repository, pull_request, label, changes, before } = parsed.data;
       if ((action === "labeled" || action === "unlabeled") && !label?.name.startsWith(LABEL_PREFIX)) return null;
       if (action === "edited" && changes?.base === undefined) return null;
       return {
@@ -77,6 +79,7 @@ export function jobFromDelivery(body: string): Job | null {
         installationId: installation.id,
         headSha: pull_request.head.sha,
         rerun: REEVALUATE.includes(action),
+        before: action === "synchronize" && before !== undefined ? before : null,
       };
     }
     case "check_run": {
@@ -90,6 +93,7 @@ export function jobFromDelivery(body: string): Job | null {
         installationId: installation.id,
         headSha: check_run.head_sha,
         rerun: true,
+        before: null,
       };
     }
     default:
@@ -136,11 +140,25 @@ export interface CheckRun {
   id: number;
   status: string;
   external_id: string | null;
+  conclusion?: string | null;
+  summary?: string | null;
 }
 
 export function checkIds(pr: { number: number; base: { ref: string } }): { started: string; judged: string } {
   const key = `${pr.number}:${pr.base.ref}`;
   return { started: `started:${key}`, judged: `judged:${key}` };
+}
+
+type Judged = { number: number; base: { ref: string } };
+
+export function judgedId(pr: Judged, fingerprint: string | null): string {
+  const { judged } = checkIds(pr);
+  return fingerprint === null ? judged : `${judged}:${fingerprint}`;
+}
+
+function isJudged(run: CheckRun | null, pr: Judged): boolean {
+  const { judged } = checkIds(pr);
+  return run?.external_id === judged || run?.external_id?.startsWith(`${judged}:`) === true;
 }
 
 export function latestCheck(runs: CheckRun[]): CheckRun | null {
@@ -156,7 +174,7 @@ export function skipReason(
 ): Skip | null {
   if (pr.state !== "open") return "closed";
   if (pr.head.sha !== job.headSha) return "superseded";
-  if (latest?.external_id === checkIds(pr).judged && !job.rerun) return "already-reviewed";
+  if (isJudged(latest, pr) && !job.rerun) return "already-reviewed";
   return null;
 }
 
@@ -173,4 +191,16 @@ export function movedSince(judged: Target, current: Target): Moved | null {
   if (current.head.sha !== judged.head.sha) return "head";
   if (current.base.ref !== judged.base.ref) return "base";
   return null;
+}
+
+export interface Prior {
+  conclusion: "success" | "action_required";
+  summary: string;
+}
+
+export function inheritable(runs: CheckRun[], pr: Judged, fingerprint: string): Prior | null {
+  const id = judgedId(pr, fingerprint);
+  const run = latestCheck(runs.filter((candidate) => candidate.external_id === id));
+  if (run?.conclusion !== "success" && run?.conclusion !== "action_required") return null;
+  return { conclusion: run.conclusion, summary: run.summary ?? "" };
 }

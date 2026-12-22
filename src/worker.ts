@@ -1,8 +1,10 @@
 import {
   CHECK_NAME,
   checkIds,
+  inheritable,
   type Job,
   jobFromDelivery,
+  judgedId,
   latestCheck,
   mergedFromDelivery,
   movedSince,
@@ -35,6 +37,7 @@ export type GitHubClient = Pick<
   | "fileAt"
   | "checks"
   | "pullsWithHead"
+  | "labelEvents"
   | "startCheck"
   | "finishCheck"
   | "findComment"
@@ -55,6 +58,7 @@ export interface Attempt {
 
 export interface WorkerDeps {
   appId: number;
+  model: string;
   effort: string;
   version: string;
   github(job: Job): Promise<GitHubClient>;
@@ -146,7 +150,10 @@ const STOPPED: GateResult = {
   configSha: null,
   checked: [],
   reviewed: [],
+  skipped: [],
   model: null,
+  fingerprint: null,
+  inheritedFrom: null,
   outcome: humanOutcome("gate を止めているので判定していない（kill switch）。人がレビューする。"),
 };
 
@@ -171,10 +178,17 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
         : await runGate(`${job.owner}/${job.repo}`, pr, {
             files: () => github.files(job.number),
             sharedWith: async () => (await github.pullsWithHead(job.headSha)).filter((n) => n !== job.number),
+            labelEvents: () => github.labelEvents(job.number),
             tip: (branch) => github.tip(branch),
             fileAt: (path, ref) => github.fileAt(path, ref),
             standardRules: deps.standardRules,
             review: (rules, context) => deps.review(rules, context, attempt.deadline),
+            reviewer: [deps.model, deps.effort, deps.version].join(" "),
+            inherit: async (fingerprint) => {
+              if (job.before === null) return null;
+              const prior = inheritable(await github.checks(CHECK_NAME, job.before, deps.appId), pr, fingerprint);
+              return prior && { ...prior, from: job.before };
+            },
           });
     const mode = gateSwitch === "observe" ? "observe" : result.mode;
     const audit = {
@@ -183,12 +197,14 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
       configSha: result.configSha,
       checked: result.checked,
       reviewed: result.reviewed,
+      skipped: result.skipped,
+      inheritedFrom: result.inheritedFrom,
       model: result.model,
       effort: deps.effort,
       version: deps.version,
     };
     const outcome = withAudit(mode === "observe" ? observed(result.outcome) : result.outcome, audit);
-    await github.finishCheck(checkId, outcome, result.judged ? ids.judged : null);
+    await github.finishCheck(checkId, outcome, result.judged ? judgedId(pr, result.fingerprint) : null);
     await settle(github, job, pr, outcome, auditLines(audit), deps);
     deps.log({
       event: "verdict",
@@ -201,6 +217,7 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
       rules: result.rules,
       cleared: result.cleared,
       configSha: result.configSha,
+      inheritedFrom: result.inheritedFrom,
       model: result.model,
       effort: deps.effort,
       version: deps.version,
