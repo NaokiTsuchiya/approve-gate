@@ -2,7 +2,7 @@ name: approve-gate-e2e
 
 services:
   aws:
-    image: ministackorg/ministack:1.5.47@sha256:29ec27bc2b9d0f0ea42e39b074a98305659ba17d2af3891f0415f0768ceee861
+    image: ministackorg/ministack:1.6.3@sha256:b0ff5959b3ee059633857d43d10ae776411b66c026ada1751ff298d4ffd3bc50
     ports:
       - "4566:4566"
     environment:
@@ -17,7 +17,7 @@ services:
       retries: 30
 
   github:
-    image: wiremock/wiremock:3.13.2@sha256:0d4ecb3e4dc8213fd7a4d37d6a78f6e6b553a6d2e15bd51b0999781282ac61b3
+    image: wiremock/wiremock:3.13.3@sha256:69813a9bda7dc3b9761d009a93bc7ea1cd716d148eb0616572faba9b6cc079a3
     ports:
       - "8081:8080"
     volumes:
