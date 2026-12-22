@@ -228,8 +228,8 @@ importers:
         specifier: 30.0.0
         version: 30.0.0
       '@stryker-mutator/core':
-        specifier: 10.1.1
-        version: 10.1.1(@types/node@26.6.12)
+        specifier: 10.2.0
+        version: 10.2.0(@types/node@26.6.12)
       '@types/node':
         specifier: 26.6.12
         version: 26.6.12
@@ -1024,21 +1024,21 @@ packages:
   '@stablelib/base64@1.0.1':
     resolution: {integrity: sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ==}
 
-  '@stryker-mutator/api@10.1.1':
-    resolution: {integrity: sha512-3s/ECsrD1Tf1WEB7amBk0HxjN7zgkabKvmqnI2C831rTNszJ6o2HoV9PVxtElDEWxb2+t4iavK5x25G+DTUOUA==}
+  '@stryker-mutator/api@10.2.0':
+    resolution: {integrity: sha512-Yx2Ypy24tOrs2zbsAf0YZ2IzXliZLa9ujZvUSi/66u2SqwZaLz9mwD9vKMm2RaOWESqvz06af/uDPYHpTN694w==}
     engines: {node: '>=22.0.0'}
 
-  '@stryker-mutator/core@10.1.1':
-    resolution: {integrity: sha512-4xJAOCw9utJMLyrTk9gINi434tBxnyuwt8lU/InyoKagKd2/zh/2ui7ncWoD0qZeJrxClYzblg8iUh5ewBAB3Q==}
+  '@stryker-mutator/core@10.2.0':
+    resolution: {integrity: sha512-FvvSY6v7E8fDAJVpKy1AToK/gDP7NHV1hihkNoBhpbg9+mXfx/dgMz7jXo9CUQCk2Kc5cm4CKR4MpXCGJPvMXA==}
     engines: {node: '>=22.0.0'}
     hasBin: true
 
-  '@stryker-mutator/instrumenter@10.1.1':
-    resolution: {integrity: sha512-Vyude2i8LhDciLV1q6J55KtdA7gZpRuMfZcBcmWV6hLHAvWocoPKnCKc5BlZt1mwGWkX3Olc0457I7Ue6F1WEg==}
+  '@stryker-mutator/instrumenter@10.2.0':
+    resolution: {integrity: sha512-GA2efjjrPL+Yh42ZJhP9Zo6vCLI9YHtY8tZEPs+4oBrL+wNu1ZA41gsl63o6FImDaBjUELMbIj7SM9haXPANXw==}
     engines: {node: '>=22.0.0'}
 
-  '@stryker-mutator/util@10.1.1':
-    resolution: {integrity: sha512-Z0zDzsmhoSykE1gT3DvD1knFxySgNMfBlpSSs1j87kWvjEMfeMqfLOk0bqEPRg/rTFIUNSEXLZapxePUhZmfZA==}
+  '@stryker-mutator/util@10.2.0':
+    resolution: {integrity: sha512-qO4brQ7IlXiQSBSh6hF9NRdNJ9jwBI4dX5+QS4Qq5DhXoMcW/2GWcEBMWHlEUzw4lcIR/lr7H4+8XQikymaOsg==}
 
   '@types/debug@4.1.13':
     resolution: {integrity: sha512-KSVgmQmzMwPlmtljOomayoR89W4FynCAi3E8PPs7vmDVPe84hT+vGPKkJfThkmXs0x0jAaa9U8uW8bbfyS2fWw==}
@@ -1451,6 +1451,9 @@ packages:
     resolution: {integrity: sha512-XmOWe7eyHYH14cLdVPoyg+GOH3rYX++KpzrylJwSW98t3Nk+U8XOl8FWKOgwtzdb8lXGf6zYwDUzeHMWfxasyg==}
     engines: {node: '>=6'}
     hasBin: true
+
+  jsonc-parser@3.3.1:
+    resolution: {integrity: sha512-HUgH65KyejrUFPvHFPbqOY0rsFip3Bo5wb4ngvdi1EpCYWUQDC5V+Y7mZws+DLkr4M//zQJoanu1SP+87Dv1oQ==}
 
   lodash.groupby@4.6.0:
     resolution: {integrity: sha512-5dcWxm23+VAoz+awKmBaiBvzox8+RqMgFhi7UvX9DHZr2HdxHXM/Wrf8cfKpsW37RNrvtPn6hSwNqurSILbmJw==}
@@ -2579,19 +2582,19 @@ snapshots:
 
   '@stablelib/base64@1.0.1': {}
 
-  '@stryker-mutator/api@10.1.1':
+  '@stryker-mutator/api@10.2.0':
     dependencies:
       mutation-testing-metrics: 3.8.4
       mutation-testing-report-schema: 3.8.4
       tslib: 2.8.1
       typed-inject: 5.0.0
 
-  '@stryker-mutator/core@10.1.1(@types/node@26.6.12)':
+  '@stryker-mutator/core@10.2.0(@types/node@26.6.12)':
     dependencies:
       '@inquirer/prompts': 8.8.1(@types/node@26.6.12)
-      '@stryker-mutator/api': 10.1.1
-      '@stryker-mutator/instrumenter': 10.1.1
-      '@stryker-mutator/util': 10.1.1
+      '@stryker-mutator/api': 10.2.0
+      '@stryker-mutator/instrumenter': 10.2.0
+      '@stryker-mutator/util': 10.2.0
       ajv: 8.20.0
       chalk: 5.6.2
       commander: 14.0.3
@@ -2599,6 +2602,7 @@ snapshots:
       emoji-regex: 10.6.0
       execa: 9.6.1
       json-rpc-2.0: 1.8.1
+      jsonc-parser: 3.3.1
       lodash.groupby: 4.6.0
       minimatch: 11.0.10
       mutation-server-protocol: 0.4.1
@@ -2617,7 +2621,7 @@ snapshots:
     transitivePeerDependencies:
       - '@types/node'
 
-  '@stryker-mutator/instrumenter@10.1.1':
+  '@stryker-mutator/instrumenter@10.2.0':
     dependencies:
       '@babel/core': 8.0.10
       '@babel/generator': 8.0.10
@@ -2627,14 +2631,14 @@ snapshots:
       '@babel/preset-react': 8.0.1(@babel/core@8.0.10)
       '@babel/preset-typescript': 8.0.7(@babel/core@8.0.10)
       '@babel/traverse': 8.0.10
-      '@stryker-mutator/api': 10.1.1
-      '@stryker-mutator/util': 10.1.1
+      '@stryker-mutator/api': 10.2.0
+      '@stryker-mutator/util': 10.2.0
       angular-html-parser: 10.11.0
       semver: 7.8.6
       tslib: 2.8.1
       weapon-regex: 2.0.6
 
-  '@stryker-mutator/util@10.1.1': {}
+  '@stryker-mutator/util@10.2.0': {}
 
   '@types/debug@4.1.13':
     dependencies:
@@ -2971,6 +2975,8 @@ snapshots:
   json-with-bigint@3.5.12: {}
 
   json5@2.2.3: {}
+
+  jsonc-parser@3.3.1: {}
 
   lodash.groupby@4.6.0: {}
 
