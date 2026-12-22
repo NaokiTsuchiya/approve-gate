@@ -6,6 +6,8 @@
   "internalChecksFilter": "strict",
   "osvVulnerabilityAlerts": true,
   "rebaseWhen": "conflicted",
+  "automerge": true,
+  "platformAutomerge": true,
   "vulnerabilityAlerts": {
     "minimumReleaseAge": "0 days",
     "labels": ["security"]
@@ -44,13 +46,6 @@
     {
       "matchPackageNames": ["jdx/mise"],
       "groupName": "mise"
-    },
-    {
-      "description": "minor と patch は ci-ok が通れば GitHub の auto-merge でマージする。0.x は minor でも壊れうるので除く",
-      "matchUpdateTypes": ["minor", "patch"],
-      "matchCurrentVersion": "!/^v?0\\./",
-      "automerge": true,
-      "platformAutomerge": true
     }
   ]
 }
