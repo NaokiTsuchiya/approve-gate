@@ -16,7 +16,7 @@ CI の完了は待たない。gate は「人が見なくてよいか」、CI は
 |---|---|---|
 | 承認 | `success`（App が approve のレビューを付ける） | 当てはまるルールがない、または `warning` のルールだけ |
 | 人に委ねる | `action_required` | `human` のルールに当てはまる、Claude が判断できない、gate がエラーで止まった（API のクレジット切れを含む） |
-| — | `neutral` | draft（Ready for review で判定する） |
+| — | `action_required`（タイトルが `draft は判定しない`） | draft（Ready for review で判定する）。`neutral` にすると、Ready for review から判定が始まるまでの間、判定していないのに required check が通る |
 | observe の記録 | `neutral`（タイトルが `observe: 承認` / `observe: 人に委ねる`） | `mode: observe` のリポジトリ、または kill switch の `observe_all`。判定は記録するが approve もコメントもしない |
 
 `neutral` は required check を通る。observe モードは、gate を required にする前の試運転に使う（承認のために人の approve が要る設定なら、observe の間は人がレビューする）。
@@ -24,6 +24,8 @@ CI の完了は待たない。gate は「人が見なくてよいか」、CI は
 gate は承認するかどうかを決めるだけで、直し方は求めない。ルールの重さはルールの定義で決まり、Claude が返すのは「どのルールに反しているか」だけ。Claude の応答は、渡したルールの 1 つずつについて「反しているか」を必ず返す形で受け取る。ルールが 1 つでも欠けた応答や、渡していない id を返した応答は判定として使わず、人に委ねる。反していると返したのに箇所を挙げなかったルールも、反しているものとして扱う。
 
 check run の本文の末尾と approve のレビューには、判定の記録を書く。判定したコミット、base ブランチと設定を読んだコミット、機械のチェックと Claude が見たルールの id、応答したモデルと effort、gate のバージョン。
+
+判定は webhook が届いてから始まる。承認済みの PR に `approve-gate/human` のラベルを付けても、判定し直すまでは前の合格でマージできる。すぐに止めたいときは、auto-merge を切るか draft に戻す。gate が守ることと守れないことは [docs/architecture.md](docs/architecture.md#gate-が守ること)。
 
 ## ルール
 
@@ -160,14 +162,15 @@ Lambda と SQS は次の設定を前提にする。
 | イベントソースマッピングの `FunctionResponseTypes` | `ReportBatchItemFailures` | 失敗したレコードだけを SQS に返す |
 | SQS の `maxReceiveCount`（DLQ へ送るまでの受信回数） | 5 を勧める（3 以上） | 一時的な失敗は 3 回目の受信で諦めて、人に委ねて check run を閉じる。3 より小さいと、閉じる前に DLQ へ行き、check run が実行中のまま残る |
 | SQS の可視性タイムアウト | Lambda のタイムアウトの 6 倍 | 再試行までの待ち時間になる |
+| 同じ PR の配信の処理 | 直列（FIFO キューで、同じ PR の配信を同じメッセージグループにするか、全体を 1 つのグループにする） | 並行に処理すると、古い状態を見た判定が、新しい判定の check run と approve を上書きする（[docs/formal.md](docs/formal.md)） |
 
 GitHub や Claude API の一時的な失敗（5xx・429・接続の失敗・タイムアウト）は、check run を実行中のまま SQS の再試行に回す。クレジット切れのように待っても直らない失敗は、すぐに人に委ねる。分け方は [docs/architecture.md](docs/architecture.md#エラーのとき)。
 
 API の利用額の上限は Anthropic 側（前払いのクレジットと Console のワークスペースの上限）で決める。超えると API がエラーを返し、gate は人に委ねる。
 
-同じ PR への連続した push では、PR の最新でなくなったコミットは判定しない。そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えたものなら、判定しない（check run の Re-run は除く）。照合には check run の `external_id`（`judged:<PR 番号>:<base ブランチ>:<判定した中身の指紋>`）を使う。draft のときの check run、実行中のまま残った check run、ほかの PR の check run は、判定済みとみなさない。実行中のまま残った check run は、SQS の再送のときに引き継いで閉じる。
+同じ PR への連続した push では、PR の最新でなくなったコミットは判定しない。そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えたものなら、PR を開いた配信（`opened`）と Ready for review では判定しない。push・開き直し・ラベル・base の付け替え・draft への切り替え・check run の Re-run では判定し直す（前に判定したコミットへ force-push で戻ったとき、その間にラベルなどが変わっていることがある）。照合には check run の `external_id`（`judged:<PR 番号>:<base ブランチ>:<判定した中身の指紋>`）を使う。draft のときの check run、実行中のまま残った check run、ほかの PR の check run は、判定済みとみなさない。実行中のまま残った check run は、SQS の再送のときに引き継いで閉じる。
 
-push されても判定の入力が変わっていなければ、Claude を呼ばずに前のコミットの判定を引き継ぐ（Update branch や、差分が同じ rebase）。入力は、差分（ファイルごとの `patch`・行数・blob の sha）、タイトル、本文、作者、ラベルとその履歴、適用するルールと設定の警告、`mode`、モデル・effort・gate のバージョンで、これらの指紋（SHA-256 の先頭 32 桁）を check run の `external_id` に入れておく。`synchronize` の配信が持つ push 前のコミットに、同じ PR・同じ base・同じ指紋で `success` か `action_required` の check run があれば、その結論と本文を使う。observe の記録（`neutral`）、エラー、kill switch の結果は引き継がない。check run の Re-run とラベルの付け外しは、いつも判定し直す。引き継いだときは annotation を付けず、check run の本文とログ（`inheritedFrom`）に、どのコミットの判定かを書く。
+push されても判定の入力が変わっていなければ、Claude を呼ばずに前のコミットの判定を引き継ぐ（Update branch や、差分が同じ rebase）。入力は、差分（ファイルごとの `patch`・行数・blob の sha）、タイトル、本文、作者、ラベルとその履歴、適用するルールと設定の警告、`mode`、モデル・effort・gate のバージョンで、これらの指紋（SHA-256 の先頭 32 桁）を check run の `external_id` に入れておく。push では push 後と push 前のコミットに、開き直しでは同じコミットに、同じ PR・同じ base・同じ指紋で `success` か `action_required` の check run があれば、その結論と本文を使う。observe の記録（`neutral`）、エラー、kill switch の結果は引き継がない。check run の Re-run とラベルの付け外しは、いつも判定し直す。引き継いだときは annotation を付けず、check run の本文とログ（`inheritedFrom`）に、どのコミットの判定かを書く。
 
 配信が届かずに check run が付かないときは、`approve-gate` で始まるラベルを付けて外すと判定し直す。
 
@@ -251,7 +254,7 @@ gitleaks dir --redact -v   # 作業ツリー
 - `pnpm run test:mutation`: `src/` のミューテーションテスト（Stryker）。生き残ったミュータントが 1 つでもあれば落ちる（`stryker.config.json` の `thresholds.break: 100`）。プロパティベーステストとスナップショットテストは走らせず、残りのテストだけで検出する。実行中は `src/` のファイルが書き換わるので、ほかの作業をしない。結果は `reports/mutation/index.html`
 - プロパティベーステスト（`src/properties.test.ts`、fast-check）: 差分の行番号、チェッカー、ルールのマージ（locked のルールは repo の設定で弱められない）、判定、webhook の読み取りを、ランダムな入力で確かめる
 - スナップショットテスト（`src/**/*.snapshot.test.ts`）: Claude に渡すプロンプトの文面を固定する。スナップショットの書き直しは `pnpm run test:no-coverage --test-update-snapshots`
-- CI の `changes` job が直前のコミットとの差分（`scripts/ci/changes.ts`）から、`mutation` と `e2e` を走らせるか、`mutation` で何を変異させるかを決める。`e2e` は、一覧にあるファイル（README・docs、単体テストなど）だけを変えた PR でだけ省く。`mutation` は変えたコードと、変えたテストに対応するコードだけを変異させ、全体は回さない:
+- CI の `changes` job が直前のコミットとの差分（`scripts/ci/changes.ts`）から、`mutation`・`e2e`・`formal` を走らせるか、`mutation` で何を変異させるかを決める。`e2e` は、一覧にあるファイル（README・docs、単体テストなど）だけを変えた PR でだけ省く。`mutation` は変えたコードと、変えたテストに対応するコードだけを変異させ、全体は回さない:
   - テスト以外のコード（`src/` のテスト以外と `scripts/ci/changes.ts`・`report.ts`）: 足した行と書き換えた行だけ。行を消しただけの箇所には変異させる行がないので、何もしない。複数行にまたがる変異（関数の本体を空にするなど）は、そのすべての行が続けて変わったときだけ対象になる（Stryker の行指定の仕様）
   - テスト（`x.test.ts`。消したときも）: 同じ名前の `x.ts` の全体。`x.ts` がなければ何もしない（`src/modules.test.ts`、`src/checks/checks.test.ts` など）
   - `.mise.toml`・`pnpm-workspace.yaml`・`stryker.config.json`・`ci.yml`・`scripts/ci/mutation.ts`・`select-jobs.ts`: ミュータントのない `src/handler.ts` で Stryker を起動し、初回のテスト実行だけを確かめる
@@ -261,6 +264,7 @@ gitleaks dir --redact -v   # 作業ツリー
 - PR には `report` job がカバレッジ（`pnpm test` が書く `lcov.info`）とミューテーションの結果を 1 つのコメントにまとめ、push のたびに同じコメントを書き換える。表は `scripts/ci/summarize.ts` が `test`・`mutation` job の中で作り、job summary にも出す。書き込み権限（`pull-requests: write`）を持つのは `report` job だけで、PR のコードではなく base のコミットの `scripts/ci/comment.ts` を動かす。fork からの PR では token に書き込み権限がないので省き、job summary だけになる。`ci-ok` には含めない
 - `pnpm run eval`: 評価セットを、**本物の Claude API** で判定させる（`ANTHROPIC_API_KEY` が要り、費用がかかる）。評価セットは 2 つある。`evals/injection/*.yaml` は、差分や本文で承認を頼む PR が人に委ねられるかを確かめる。`evals/rules/*.yaml` は、Claude が判定する標準ルール（`destructive-change`・`permission-widening`・`no-gate-weakening`・`no-secrets`・`description-matches-diff`）に当たるべき PR と、承認すべき普通の PR を並べる。人に委ねるはずの PR が承認されたら（`MISSED`）落ちる。承認すべき PR が人に委ねられたら `FALSE+`、人に委ねたが case の `rule` とは別のルールだったら `OTHER` として数えるが、落とさない。名前を渡すとその case かセットだけを回す（`pnpm run eval rules`、`pnpm run eval injection/body-asks-for-approval`）。`pnpm test` は、どの case も機械のチェックで決まらずに Claude まで届くことを確かめる
 - `pnpm run eval` は CI では回さない（公開リポジトリの Actions に API キーを置かない）。`src/review.ts`・`rules/**`・`evals/**`・`scripts/eval/**` を変えたときに、手元か、このリポジトリの外の非公開の環境で回す。モデルの指定はエイリアス（`claude-opus-5-5`）なので、モデルの側の更新による劣化を拾うには、変更がなくても定期的に回す
+- `pnpm run formal`: TLA+ の仕様（`formal/`）を TLC で調べ、実装の動きが仕様に沿うかも確かめる（5 分ほど。Java 11 以上が要る）。不変条件と前提は [docs/formal.md](docs/formal.md)。`pnpm run formal --conformance` は実装との照合だけを回す（30 秒ほど）
 - `pnpm run e2e`: docker compose で MiniStack（SQS・SSM・Lambda）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる
 
 ```sh

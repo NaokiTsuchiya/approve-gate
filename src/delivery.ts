@@ -25,7 +25,14 @@ const PullRequestDelivery = z.object({
   before: z.string().optional(),
 });
 
-const REEVALUATE: readonly string[] = ["converted_to_draft", "labeled", "unlabeled", "edited"];
+const REEVALUATE: readonly string[] = [
+  "synchronize",
+  "reopened",
+  "converted_to_draft",
+  "labeled",
+  "unlabeled",
+  "edited",
+];
 
 const CheckRunDelivery = z.object({
   action: z.literal("rerequested"),
@@ -45,7 +52,7 @@ export interface Job {
   installationId: number;
   headSha: string;
   rerun: boolean;
-  before: string | null;
+  carryFrom: string[];
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -61,6 +68,12 @@ function unwrap(body: string): { event: unknown; payload: unknown } {
 function eventOf(event: unknown, payload: unknown): unknown {
   if (event !== undefined || !isObject(payload)) return event;
   return "check_run" in payload ? "check_run" : "pull_request";
+}
+
+function carryFrom(action: string, headSha: string, before: string | undefined): string[] {
+  if (action === "reopened") return [headSha];
+  if (action === "synchronize") return before === undefined ? [headSha] : [headSha, before];
+  return [];
 }
 
 export function jobFromDelivery(body: string): Job | null {
@@ -79,7 +92,7 @@ export function jobFromDelivery(body: string): Job | null {
         installationId: installation.id,
         headSha: pull_request.head.sha,
         rerun: REEVALUATE.includes(action),
-        before: action === "synchronize" && before !== undefined ? before : null,
+        carryFrom: carryFrom(action, pull_request.head.sha, before),
       };
     }
     case "check_run": {
@@ -93,7 +106,7 @@ export function jobFromDelivery(body: string): Job | null {
         installationId: installation.id,
         headSha: check_run.head_sha,
         rerun: true,
-        before: null,
+        carryFrom: [],
       };
     }
     default:

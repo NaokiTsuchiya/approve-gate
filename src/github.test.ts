@@ -30,8 +30,8 @@ const file = (filename: string): FakeFile => ({
 
 test("the fake's shapes satisfy what the client reads", () => {
   const read: PullRequest = pr;
-  const changed: ChangedFile = file("a.ts");
-  assert.ok(read && changed);
+  const { sha: _, ...changed }: FakeFile = file("a.ts");
+  assert.ok(read && (changed satisfies ChangedFile));
 });
 
 const outcome = (annotations: number): Outcome => ({
@@ -73,7 +73,34 @@ test("files pages until a short page", () =>
       pr,
       Array.from({ length: 230 }, (_, i) => file(`f${i}.ts`)),
     );
-    assert.equal((await new GitHub("tok", "o", "r").files(3)).length, 230);
+    assert.equal((await new GitHub("tok", "o", "r").files(3, "head")).length, 230);
+  }));
+
+test("files returns only what the gate judges, so the same diff on another commit reads the same", () =>
+  withFakes(async ({ github: fake }) => {
+    const renamed: FakeFile = { ...file("b.ts"), status: "renamed", previous_filename: "a.ts" };
+    const { patch: _, ...binary } = file("c.png");
+    fake.addPullRequest("o", "r", pr, [file("a.ts"), renamed, { ...binary, sha: "blob" }]);
+    const read = { status: "modified", additions: 1, deletions: 0 };
+    assert.deepEqual(await new GitHub("tok", "o", "r").files(3, "head"), [
+      { ...read, filename: "a.ts", patch: "+x" },
+      { ...read, filename: "b.ts", previous_filename: "a.ts", status: "renamed", patch: "+x" },
+      { ...read, filename: "c.png", sha: "blob" },
+    ]);
+  }));
+
+test("files rejects the diff of another commit than the one being judged", () =>
+  withFakes(async ({ github: fake }) => {
+    const client = new GitHub("tok", "o", "r");
+    fake.addPullRequest("o", "r", pr, [file("a.ts")]);
+    await assert.rejects(client.files(3, "older"), /head が older から変わり/);
+    await assert.rejects(client.files(3, "older"), (error) => !(error instanceof TransientError));
+
+    const removed: FakeFile = { ...file("a.ts"), status: "removed", contents_url: "https://x.test/a.ts?ref=base" };
+    fake.addPullRequest("o", "r", pr, [removed]);
+    assert.equal((await client.files(3, "head")).length, 1);
+    fake.addPullRequest("o", "r", pr, [removed, file("b.ts")]);
+    await assert.rejects(client.files(3, "older"), /head が older から変わり/);
   }));
 
 test("fileAt reads the file at the given ref, or null when missing", () =>
@@ -304,7 +331,7 @@ test("errors are raised with the status, except a missing file", () =>
     await assert.rejects(github.pull(3), /404/);
     await assert.rejects(github.finishCheck(12345, outcome(0), null), /404/);
     fake.failNext(/^GET \/repos\/o\/r\/pulls\/3\/files$/, 502);
-    await assert.rejects(github.files(3), /502/);
+    await assert.rejects(github.files(3, "head"), /502/);
     fake.failNext(/^GET \/repos\/o\/r\/contents\//, 500);
     await assert.rejects(github.fileAt("a", "main"), /GitHub GET \/contents\/a\?ref=main: 500/);
   }));
@@ -377,7 +404,7 @@ test("files stops at 3000 files", () =>
       pr,
       Array.from({ length: 3100 }, (_, i) => file(`f${i}.ts`)),
     );
-    assert.equal((await new GitHub("tok", "o", "r").files(3)).length, 3000);
+    assert.equal((await new GitHub("tok", "o", "r").files(3, "head")).length, 3000);
     assert.equal(fake.requests.length, 30);
   }));
 

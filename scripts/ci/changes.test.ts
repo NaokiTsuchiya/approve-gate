@@ -1,7 +1,7 @@
 // @ts-nocheck
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { changedLines, mutationTargets, runsE2e, SMOKE_TARGET } from "./changes.ts";
+import { changedLines, mutationTargets, runsE2e, runsFormal, SMOKE_TARGET } from "./changes.ts";
 
 test("without a list of changed files, the e2e runs", () => {
   assert.equal(runsE2e(null), true);
@@ -50,6 +50,15 @@ test("docs, unit tests, the lint config and mutation settings do not run the e2e
     false,
   );
   assert.equal(runsE2e([]), false);
+});
+
+test("the formal checks run for code and the spec, and the e2e and the spec do not run each other", () => {
+  assert.equal(runsFormal(null), true);
+  for (const file of ["src/worker.ts", "formal/ApproveGate.tla", "fakes/github.ts", "pnpm-lock.yaml"])
+    assert.equal(runsFormal(["README.md", file]), true, file);
+  assert.equal(runsFormal(["README.md", "src/worker.test.ts", "e2e/gate.test.ts"]), false);
+  assert.equal(runsE2e(["formal/ApproveGate.tla"]), false);
+  assert.equal(runsFormal([]), false);
 });
 
 const DIFF = `diff --git a/src/a.ts b/src/a.ts

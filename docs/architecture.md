@@ -24,13 +24,13 @@ flowchart TD
 3. Lambda が SQS から受け取り、次の場合は判定しない
    - PR が閉じている
    - そのコミットがもう PR の最新でない（後から新しい push のイベントが来る）
-   - そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えている（同じ配信の再送）。Re-run・ラベル・draft への切り替え・base の付け替えのときはやり直す
+   - そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えている（PR を開いた配信の再送など）。push・開き直し・Re-run・ラベル・draft への切り替え・base の付け替えのときはやり直す
 4. check run を「実行中」で作る。前の試行が実行中のまま残した check run があれば、それを引き継ぐ
 5. kill switch（AppConfig の feature flag）を読む。`stop_gate` なら Claude を呼ばずに人に委ねる（10 へ）
 6. base ブランチの先端のコミットを引き、設定 `.github/approve-gate.yml` を**そのコミット**から読んで、標準ルールと合成する。PR の `base.sha` は base ブランチが進んでも追随しないので使わない
-7. draft なら、判定せずに `neutral` で終える。`when` の条件に合わないルールは、ここで外す
+7. draft なら、判定せずに `action_required` で終える。`when` の条件に合わないルールは、ここで外す
 8. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分が読めるか、差分の大きさ、gate の設定や CI の定義の変更、形の決まった秘密値、見えない文字、バイナリやサブモジュール、ラベル、作者や fork、head のコミットをほかの PR と共有していないかなど）
-9. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する。push の配信で、push 前のコミットに同じ入力（指紋）の判定があれば、Claude を呼ばずにその判定を引き継ぐ。残りのルール（`check` なし）と差分を Claude に渡し、ルールの 1 つずつについて、反しているかどうかと、反している箇所を返させる
+9. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する。push では push 後と push 前のコミット、開き直しでは同じコミットに、同じ入力（指紋）の判定があれば、Claude を呼ばずにその判定を引き継ぐ。残りのルール（`check` なし）と差分を Claude に渡し、ルールの 1 つずつについて、反しているかどうかと、反している箇所を返させる
 10. 両方の結果をまとめて判定する。observe モード（リポジトリの `mode`、または kill switch の `observe_all`）なら結論を `neutral` に変える
 11. check run に書いて閉じる
 12. PR を読み直す。判定の間に head が進んだ、base が付け替えられた、PR が閉じられた、のどれかなら、PR にはこれ以上触らない
@@ -38,6 +38,17 @@ flowchart TD
 14. 判定を 1 行の JSON でログに出す
 
 マージされた PR の `closed` は、判定せずにログ（`merged`）に残すだけにする。
+
+## gate が守ること
+
+どの設計も、次の 4 つを守るためにある。どの順序で push・ラベル・失敗が起きても成り立つことを、形式検証で確かめている（[formal.md](formal.md)。前提と、確かめた範囲もそこに書く）。
+
+1. いつでも、check が通っているコミットは、そのコミット自身の差分を読んで承認と判定したもの
+2. webhook を処理し終えたとき、check が通っているのは、今の head・base・ラベルで承認してよい PR だけ
+3. webhook を処理し終えたとき、gate の approve が残っているのも、今の head・base・ラベルで承認してよい PR だけ
+4. webhook を処理し終えたとき、head の check は Pending のまま残らない
+
+対象は enforce モードで、同じ head を共有する PR がほかにない場合。2 と 3 は、webhook が届いてから判定が終わるまでの間は守れない。承認済みの PR にラベルを付けたり base を付け替えたりしても、判定し直すまでは前の合格が残り、その間はマージできる。
 
 ## 承認を誰が決めるか
 
@@ -62,9 +73,10 @@ check run は PR ではなくコミットに付き、required check はそのコ
 
 | 状況 | 扱い |
 |---|---|
-| draft のときの `neutral` の check run がある | 判定済みとみなさない。Ready for review で判定する |
+| draft のときの check run がある | 判定済みとみなさない。Ready for review で判定する。それまで required check を通さないように、`neutral` ではなく `action_required` で閉じておく |
 | 実行中のまま残った check run がある（Lambda のタイムアウトなど） | 判定済みとみなさない。SQS の再送で引き継いで閉じる |
-| base ブランチを付け替えた | 同じコミットを判定し直す |
+| base ブランチを付け替えた、PR を開き直した、前に判定したコミットへ force-push で戻った | 同じコミットを判定し直す。入力が同じなら、Claude を呼ばずに前の判定を引き継ぐ |
+| 判定の間に push されて、差分の API が別のコミットの差分を返した | 判定に使わず、人に委ねる。差分の API はコミットを指定できないので、ファイルごとの `contents_url` の `ref` で確かめる |
 | push されたが、判定の入力（差分・タイトル・本文・ルールなど）が push 前のコミットの判定と同じ | Claude を呼ばず、push 前のコミットの `success` / `action_required` を引き継ぐ |
 | 同じコミットを head にする open な PR がほかにある | どの PR も人に委ねる（`shared-head`）。1 つの check run で 2 つの PR の判定は分けられない |
 
@@ -98,7 +110,7 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 | 部品 | 役割 |
 |---|---|
 | EventBridge Webhook Events | GitHub からの受け口。署名を検証し、GitHub の制限（10 秒）以内に応答する |
-| SQS | Claude の判定には数十秒かかるので、受信と処理を切り離す |
+| SQS | Claude の判定には数十秒かかるので、受信と処理を切り離す。同じ PR の配信は 1 件ずつ順に渡す（並行に処理すると、古い状態を見た判定が新しい判定を上書きする） |
 | Lambda | gate 本体。同時実行数に上限をかけ、Claude API を並列で叩きすぎないようにする |
 | SSM Parameter Store | Anthropic の API キーと App の秘密鍵 |
 
@@ -156,7 +168,7 @@ Lambda の残り時間から 30 秒を引いた時刻を、その起動の締め
 
 ### 判定の最中に PR が変わったとき
 
-Claude の応答を待つ間に push されると、古いコミットのジョブが、新しいコミットへの approve を dismiss したり、古い結果でコメントを上書きしたりしうる。そこで、check run を閉じた後、approve・dismiss・コメントの前に PR を読み直す。head が進んだ、base が付け替えられた、PR が閉じられた、のどれかなら PR には触らない（変わった後の状態は、その webhook のジョブが判定する）。読み直しに失敗したときも触らない。check run は古いコミットに付くので、閉じても新しいコミットの required check には影響しない。
+Claude の応答を待つ間に push されると、古いコミットのジョブが、新しいコミットへの approve を dismiss したり、古い結果でコメントを上書きしたりしうる。そこで、check run を閉じた後、approve・dismiss・コメントの前に PR を読み直す。head が進んだ、base が付け替えられた、PR が閉じられた、のどれかなら PR には触らない（変わった後の状態は、その webhook のジョブが判定する）。読み直しに失敗したときも触らない。check run は古いコミットに付くので、閉じても新しいコミットの required check には影響しない。ただし、あとで force-push で古いコミットに戻ると、その check run がまた効く。そのため、別のコミットの差分での判定は書き込まず（差分のコミットを確かめる）、戻ってきたコミットは判定し直す。
 
 ## コード
 
@@ -176,6 +188,7 @@ Claude の応答を待つ間に push されると、古いコミットのジョ�
 | `src/verdict.ts` | 結論の決定、annotation とコメントの本文、判定の記録 |
 | `src/version.ts` | ビルドが zip に入れる `version` ファイルの読み込み |
 | `src/github.ts` | GitHub API |
+| `formal/` | TLA+ の仕様と、実装との照合 |
 | `rules/standard/` | 標準ルール |
 
 ## テストの層
@@ -183,6 +196,7 @@ Claude の応答を待つ間に push されると、古いコミットのジョ�
 | 層 | 何を本物にするか | 何を偽物にするか |
 |---|---|---|
 | 単体（`pnpm test`） | gate の判定、GitHub クライアント、Claude の応答の読み方 | GitHub と Claude API（MSW で差し込む `fakes/`） |
+| 形式検証（`pnpm run formal`） | 配信から check run と approve を書くまでの順序。仕様（TLA+）の全状態と、実装の記録との照合（[formal.md](formal.md)） | ルールと Claude の判定（承認してよいかの真偽値にする）、GitHub |
 | e2e（`pnpm run e2e`） | SQS → Lambda の起動、バンドル、SSM、環境変数 | AWS は MiniStack、GitHub は WireMock、Claude API は偽物のサーバー |
 
 本物の AWS・GitHub・Claude API での確認は、インフラを作ったときに行う。

@@ -36,6 +36,12 @@ export interface PullRequest {
   changed_files: number;
 }
 
+interface DiffEntry extends Omit<ChangedFile, "status" | "sha"> {
+  status: string;
+  sha: string | null;
+  contents_url: string;
+}
+
 export function isFork(pr: Pick<PullRequest, "head" | "base">): boolean {
   return pr.head.repo?.full_name !== pr.base.repo.full_name;
 }
@@ -97,11 +103,23 @@ export class GitHub {
     return json(await this.request("GET", `/pulls/${number}`));
   }
 
-  async files(number: number): Promise<ChangedFile[]> {
+  async files(number: number, headSha: string): Promise<ChangedFile[]> {
     const files: ChangedFile[] = [];
     for (let page = 1; files.length < MAX_FILES; page++) {
-      const batch = json<ChangedFile[]>(await this.request("GET", `/pulls/${number}/files?per_page=100&page=${page}`));
-      files.push(...batch);
+      const batch = json<DiffEntry[]>(await this.request("GET", `/pulls/${number}/files?per_page=100&page=${page}`));
+      for (const { filename, previous_filename, status, sha, additions, deletions, patch, contents_url } of batch) {
+        if (status !== "removed" && new URL(contents_url).searchParams.get("ref") !== headSha)
+          throw new Error(`判定の間に PR の head が ${headSha} から変わり、別のコミットの差分が返った`);
+        files.push({
+          filename,
+          ...(previous_filename === undefined ? {} : { previous_filename }),
+          status,
+          ...(sha === null ? {} : { sha }),
+          additions,
+          deletions,
+          ...(patch === undefined ? {} : { patch }),
+        });
+      }
       if (batch.length < 100) break;
     }
     return files;
