@@ -86,7 +86,8 @@ export function renderMutation(report: MutationReport, targets: string): string 
   const tally = (statuses: readonly string[]) => mutants.filter((m) => statuses.includes(m.status)).length;
   const detected = tally(DETECTED);
   const survivors = mutants.filter((m) => UNDETECTED.includes(m.status));
-  const scope = targets === "" ? "全体" : `差分が届く ${targets.split(",").length} ファイル`;
+  const files = new Set(targets.split(",").map((target) => target.split(":")[0]));
+  const scope = targets === "" ? "全体" : `差分から選んだ ${files.size} ファイル`;
   const lines = [
     "### ミューテーション",
     "",
