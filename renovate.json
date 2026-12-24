@@ -52,6 +52,12 @@
       "matchDatasources": ["docker"],
       "matchUpdateTypes": ["digest"],
       "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "pnpm-workspace.yaml の overrides は、古い版に依存するパッケージのために脆弱性の直った同じ major へ寄せるものなので、major は上げない（cross-spawn v8 は default export がなく Stryker が起動しない）",
+      "matchDepTypes": ["pnpm-workspace.overrides"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
     }
   ]
 }
