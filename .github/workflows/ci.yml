@@ -49,6 +49,7 @@ jobs:
           version: 2026.12.14
       - run: pnpm install --frozen-lockfile
       - run: pnpm run lint
+      - run: comment-lint check --format github
       - run: pnpm run typecheck
       - run: pnpm test
       - id: coverage

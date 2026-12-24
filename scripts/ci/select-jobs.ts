@@ -1,17 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, globSync, readFileSync } from "node:fs";
-import { importsOf, mutationTargets, runsE2e, runsFormal } from "./changes.ts";
+import { appendFileSync, globSync } from "node:fs";
+import { changedLines, mutationTargets, runsE2e, runsFormal } from "./changes.ts";
 
-const changed = execFileSync("git", ["diff", "--name-only", "HEAD^1", "HEAD"], { encoding: "utf8" })
-  .split("\n")
-  .filter(Boolean);
-const graph = new Map(
-  globSync(["src/**/*.ts", "fakes/**/*.ts", "scripts/ci/*.ts", "scripts/eval/cases*.ts"]).map((file) => [
-    file,
-    importsOf(file, readFileSync(file, "utf8")),
-  ]),
+const diff = (...options: string[]) =>
+  execFileSync("git", ["diff", ...options, "HEAD^1", "HEAD"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+const changed = diff("--name-only").split("\n").filter(Boolean);
+const targets = mutationTargets(
+  changed,
+  changedLines(diff("--unified=0", "--no-color", "--no-ext-diff")),
+  globSync(["src/**/*.ts", "scripts/ci/*.ts"]),
 );
-const targets = mutationTargets(changed, graph);
 const affecting = process.env.GITHUB_EVENT_NAME === "pull_request" ? changed : null;
 const outputs = {
   mutation: targets.length !== 0,

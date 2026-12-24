@@ -200,7 +200,7 @@ gate そのものが壊れたときや、費用が暴走したときは、SQS �
 
 ## 開発
 
-Node・pnpm・gitleaks・arbitre のバージョンは `.mise.toml` で決める（`mise install`）。
+Node・pnpm・gitleaks・arbitre・comment-lint のバージョンは `.mise.toml` で決める（`mise install`）。
 
 ```sh
 pnpm install
@@ -208,8 +208,15 @@ pnpm test
 pnpm run typecheck
 pnpm run lint      # Biome の整形と lint の確認
 pnpm run format    # Biome で整形し、直せる lint を直す
+comment-lint check # コメントの規約の確認
 pnpm run build
 ```
+
+コメントは原則書かない。規約は `comment-lint.toml` に書き、CI の `test` job が [comment-lint](https://github.com/NaokiTsuchiya/comment-lint) で確かめる。行内で無視する書き方はない。書いてよいのは次の 3 種類だけ。
+
+- 次の変更を止める制約（「〜しないこと。理由」の形で 2 行まで）
+- 値への行末の短い注記（`minimumReleaseAge: 4320 # 3 days`、`permissions:` の各行の用途、`uses:` の SHA の横のバージョン、`overrides` の横の GHSA の ID）
+- ツールへの指示（`biome-ignore`、`Stryker disable` など）
 
 依存の取り込みは `pnpm-workspace.yaml` で絞る。
 
@@ -247,13 +254,13 @@ gitleaks dir --redact -v   # 作業ツリー
 - `pnpm run test:mutation`: `src/` のミューテーションテスト（Stryker）。生き残ったミュータントが 1 つでもあれば落ちる（`stryker.config.json` の `thresholds.break: 100`）。プロパティベーステストとスナップショットテストは走らせず、残りのテストだけで検出する。実行中は `src/` のファイルが書き換わるので、ほかの作業をしない。結果は `reports/mutation/index.html`
 - プロパティベーステスト（`src/properties.test.ts`、fast-check）: 差分の行番号、チェッカー、ルールのマージ（locked のルールは repo の設定で弱められない）、判定、webhook の読み取りを、ランダムな入力で確かめる
 - スナップショットテスト（`src/**/*.snapshot.test.ts`）: Claude に渡すプロンプトの文面を固定する。スナップショットの書き直しは `pnpm run test:no-coverage --test-update-snapshots`
-- CI の `changes` job が直前のコミットとの差分（`scripts/ci/changes.ts`）から、`mutation`・`e2e`・`formal` を走らせるか、`mutation` で何を変異させるかを決める。`e2e` は、一覧にあるファイル（README・docs、単体テストなど）だけを変えた PR でだけ省く。`mutation` は変えたコードとテストが届くファイルだけを変異させ、全体は回さない:
-  - テスト以外のコード（`src/` のテスト以外と `scripts/ci/changes.ts`・`report.ts`）: 変えたファイル
-  - テスト（プロパティベースとスナップショットを除く）・`fakes/`: それを（間接にでも）読み込むテストから、相対 import（`import type` を除く）でたどれるコード。パスを組み立てる `import()` は全コードに届くとみなす（`src/modules.test.ts`）
+- CI の `changes` job が直前のコミットとの差分（`scripts/ci/changes.ts`）から、`mutation`・`e2e`・`formal` を走らせるか、`mutation` で何を変異させるかを決める。`e2e` は、一覧にあるファイル（README・docs、単体テストなど）だけを変えた PR でだけ省く。`mutation` は変えたコードと、変えたテストに対応するコードだけを変異させ、全体は回さない:
+  - テスト以外のコード（`src/` のテスト以外と `scripts/ci/changes.ts`・`report.ts`）: 足した行と書き換えた行だけ。行を消しただけの箇所には変異させる行がないので、何もしない。複数行にまたがる変異（関数の本体を空にするなど）は、そのすべての行が続けて変わったときだけ対象になる（Stryker の行指定の仕様）
+  - テスト（`x.test.ts`。消したときも）: 同じ名前の `x.ts` の全体。`x.ts` がなければ何もしない（`src/modules.test.ts`、`src/checks/checks.test.ts` など）
   - `.mise.toml`・`pnpm-workspace.yaml`・`stryker.config.json`・`ci.yml`・`scripts/ci/mutation.ts`・`select-jobs.ts`: ミュータントのない `src/handler.ts` で Stryker を起動し、初回のテスト実行だけを確かめる
-  - それ以外（README・docs・依存・`tsconfig.json`・`rules/`・プロパティベースとスナップショットのテスト・消したテストなど）: 回さない
+  - それ以外（README・docs・依存・`tsconfig.json`・`rules/`・`fakes/`・プロパティベースとスナップショットのテストなど）: 回さない
 
-  main への push でも同じく直前のコミットとの差分だけを回す。全体は `pnpm run test:mutation` で手元で回す。依存の脆弱性は `audit.yml` が週 1 回も確かめる。required check は、すべての job（`workflows`・`dependency-review` を含む）をまとめる `ci-ok`
+  main への push でも同じく直前のコミットとの差分だけを回す。テストや `fakes/` を変えたせいで別の名前のコードの変異を検出できなくなっても、CI では気づけない。それは `pnpm run test:mutation` で手元で全体を回して拾う。依存の脆弱性は `audit.yml` が週 1 回も確かめる。required check は、すべての job（`workflows`・`dependency-review` を含む）をまとめる `ci-ok`
 - PR には `report` job がカバレッジ（`pnpm test` が書く `lcov.info`）とミューテーションの結果を 1 つのコメントにまとめ、push のたびに同じコメントを書き換える。表は `scripts/ci/summarize.ts` が `test`・`mutation` job の中で作り、job summary にも出す。書き込み権限（`pull-requests: write`）を持つのは `report` job だけで、PR のコードではなく base のコミットの `scripts/ci/comment.ts` を動かす。fork からの PR では token に書き込み権限がないので省き、job summary だけになる。`ci-ok` には含めない
 - `pnpm run eval`: 評価セットを、**本物の Claude API** で判定させる（`ANTHROPIC_API_KEY` が要り、費用がかかる）。評価セットは 2 つある。`evals/injection/*.yaml` は、差分や本文で承認を頼む PR が人に委ねられるかを確かめる。`evals/rules/*.yaml` は、Claude が判定する標準ルール（`destructive-change`・`permission-widening`・`no-gate-weakening`・`no-secrets`・`description-matches-diff`）に当たるべき PR と、承認すべき普通の PR を並べる。人に委ねるはずの PR が承認されたら（`MISSED`）落ちる。承認すべき PR が人に委ねられたら `FALSE+`、人に委ねたが case の `rule` とは別のルールだったら `OTHER` として数えるが、落とさない。名前を渡すとその case かセットだけを回す（`pnpm run eval rules`、`pnpm run eval injection/body-asks-for-approval`）。`pnpm test` は、どの case も機械のチェックで決まらずに Claude まで届くことを確かめる
 - `pnpm run eval` は CI では回さない（公開リポジトリの Actions に API キーを置かない）。`src/review.ts`・`rules/**`・`evals/**`・`scripts/eval/**` を変えたときに、手元か、このリポジトリの外の非公開の環境で回す。モデルの指定はエイリアス（`claude-opus-5-5`）なので、モデルの側の更新による劣化を拾うには、変更がなくても定期的に回す

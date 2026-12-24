@@ -12,6 +12,7 @@ if (!apiKey) {
   process.exit(2);
 }
 const effort = (process.env.REVIEW_EFFORT ?? "medium") as "low" | "medium" | "high";
+const REVIEW_TIMEOUT_MS = 5 * 60 * 1000;
 const only = process.argv.slice(2);
 const client = new Anthropic({ apiKey });
 const rulesDir = resolve("rules");
@@ -35,7 +36,7 @@ for (const c of cases) {
     standardRules: (set) => loadStandardRules(rulesDir, set),
     review: (rules, context) => {
       reached = true;
-      return review(client, rules, context, effort, AbortSignal.timeout(300_000)); // 5 min
+      return review(client, rules, context, effort, AbortSignal.timeout(REVIEW_TIMEOUT_MS));
     },
   });
   total += result.costUsd;

@@ -107,11 +107,11 @@ test("a mutation run without survivors shows the score, scope and status counts"
     "src/a.ts": { mutants: [mutant("Killed", 5), mutant("RuntimeError", 6), mutant("Pending", 7)] },
   };
   assert.equal(
-    renderMutation({ files }, "src/a.ts,src/b.ts"),
+    renderMutation({ files }, "src/a.ts:3-3,src/a.ts:8-10,src/b.ts"),
     [
       "### ミューテーション",
       "",
-      "スコア **100.00%**（対象: 差分が届く 2 ファイル、変異 7 件）",
+      "スコア **100.00%**（対象: 差分から選んだ 2 ファイル、変異 7 件）",
       "",
       "| Killed | Timeout | Survived | NoCoverage | CompileError | RuntimeError | Ignored |",
       "| --- | --- | --- | --- | --- | --- | --- |",
