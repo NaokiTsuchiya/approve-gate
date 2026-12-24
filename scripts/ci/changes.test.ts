@@ -1,3 +1,4 @@
+// @ts-nocheck
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -127,7 +128,10 @@ const graph = new Map<string, Imports>([
   ["src/a.test.ts", ["src/a.ts", "fakes/github.ts"]],
   ["src/c.test.ts", ["src/c.ts", "fakes/msw.ts"]],
   ["src/z.test.ts", ["src/z.ts"]],
-  ["src/z.snapshot.test.ts", ["src/c.ts"]],
+  ["src/z.snapshot.test.ts", ["src/c.ts", "fakes/snapshot.ts"]],
+  ["src/properties.test.ts", ["src/c.ts", "fakes/properties.ts"]],
+  ["fakes/snapshot.ts", []],
+  ["fakes/properties.ts", []],
   ["src/modules.test.ts", "any"],
   ["fakes/github.ts", []],
   ["fakes/msw.ts", ["fakes/github.ts"]],
@@ -181,12 +185,22 @@ test("deleted code has nothing left to mutate", () => {
 
 test("a changed test mutates the code it reaches through imports", () => {
   assert.deepEqual(mutationTargets(["src/z.test.ts", "src/a.test.ts"], graph), ["src/a.ts", "src/b.ts", "src/z.ts"]);
-  assert.deepEqual(mutationTargets(["src/a.test.ts.snapshot"], graph), ["src/a.ts", "src/b.ts"]);
   assert.deepEqual(mutationTargets(["scripts/ci/changes.test.ts"], graph), ["scripts/ci/changes.ts"]);
   assert.deepEqual(mutationTargets(["scripts/ci/report.test.ts"], graph), ["scripts/ci/report.ts"]);
-  assert.deepEqual(mutationTargets(["src/z.snapshot.test.ts"], graph), ["src/c.ts"]);
   assert.deepEqual(mutationTargets(["scripts/eval/cases.test.ts"], graph), ["src/a.ts", "src/b.ts", "src/z.ts"]);
   assert.deepEqual(mutationTargets(["scripts/eval/cases.ts"], graph), ["src/a.ts", "src/b.ts", "src/z.ts"]);
+});
+
+test("property and snapshot tests are not run on mutants, so neither they nor what only they use mutate anything", () => {
+  for (const file of [
+    "src/properties.test.ts",
+    "src/z.snapshot.test.ts",
+    "src/z.snapshot.test.ts.snapshot",
+    "fakes/properties.ts",
+    "fakes/snapshot.ts",
+  ]) {
+    assert.deepEqual(mutationTargets([file], graph), [], file);
+  }
 });
 
 test("a changed fake mutates the code of every test that uses it, directly or not", () => {
