@@ -17,6 +17,7 @@ const E2E_UNAFFECTED = [
   "src/**/*.snapshot",
   "stryker.config.json",
   "biome.json",
+  "comment-lint.toml",
   "evals/**",
   "scripts/eval/**",
 ];
