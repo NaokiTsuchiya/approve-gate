@@ -1,34 +1,13 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
+import { CACHE, JAR } from "./tlc.ts";
+import { BASES, COMMITS, MAX_CHANGES, MAX_FAULTS, record, tracesModule } from "./traces.ts";
 
-const TLA2TOOLS = {
-  url: "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
-  sha256: "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
-};
 const TRACES = 500;
 
 const DIR = import.meta.dirname;
-const CACHE = join(DIR, ".cache");
-const JAR = join(CACHE, "tla2tools.jar");
-
-async function fetchJar(): Promise<void> {
-  const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-  if (existsSync(JAR) && digest(readFileSync(JAR)) === TLA2TOOLS.sha256) return;
-  const response = await fetch(TLA2TOOLS.url);
-  if (!response.ok) throw new Error(`${TLA2TOOLS.url}: ${response.status}`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (digest(bytes) !== TLA2TOOLS.sha256)
-    throw new Error(`${TLA2TOOLS.url}: sha256 が ${digest(bytes)} で、決めた値と違う`);
-  writeFileSync(JAR, bytes);
-}
-
-mkdirSync(CACHE, { recursive: true });
-await fetchJar();
-// fakes の MSW は読み込んだ時点で fetch を差し替えるので、jar を取った後に読み込む
-const { BASES, COMMITS, MAX_CHANGES, MAX_FAULTS, record, tracesModule } = await import("./traces.ts");
 
 const INVARIANTS = ["PassingWasJudged", "PassingIsCurrent", "ApprovalIsCurrent", "NeverStuck"];
 

@@ -15,7 +15,7 @@
     "e2e": "node --test 'e2e/**/*.test.ts'",
     "e2e:up": "docker compose -f e2e/compose.yaml up -d --wait --build",
     "e2e:down": "docker compose -f e2e/compose.yaml down",
-    "formal": "node formal/check.ts",
+    "formal": "node formal/fetch-tlc.ts && node formal/check.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome check",
     "format": "biome check --write",
