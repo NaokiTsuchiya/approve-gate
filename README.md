@@ -241,14 +241,14 @@ gitleaks dir --redact -v   # 作業ツリー
 ### テスト
 
 - `pnpm test`: 単体テスト。`src/` の行・分岐・関数のカバレッジが 100% でなければ落ちる（`src/modules.test.ts` が `src/` のすべてのモジュールを読み込むので、テストのないファイルも数に入る）。プロパティベーステストとスナップショットテストも走るが、カバレッジには数えない（`test:coverage` の後に `test:no-coverage` で走らせる）。GitHub と Claude API は `fakes/` の偽物（状態を持ち、型は `@octokit/openapi-types` と SDK の型から取る）を MSW で差し込む。ネットワークには出ない
-- `pnpm run test:mutation`: `src/` のミューテーションテスト（Stryker）。生き残ったミュータントが 1 つでもあれば落ちる（`stryker.config.json` の `thresholds.break: 100`）。実行中は `src/` のファイルが書き換わるので、ほかの作業をしない。結果は `reports/mutation/index.html`
+- `pnpm run test:mutation`: `src/` のミューテーションテスト（Stryker）。生き残ったミュータントが 1 つでもあれば落ちる（`stryker.config.json` の `thresholds.break: 100`）。プロパティベーステストとスナップショットテストは走らせず、残りのテストだけで検出する。実行中は `src/` のファイルが書き換わるので、ほかの作業をしない。結果は `reports/mutation/index.html`
 - プロパティベーステスト（`src/properties.test.ts`、fast-check）: 差分の行番号、チェッカー、ルールのマージ（locked のルールは repo の設定で弱められない）、判定、webhook の読み取りを、ランダムな入力で確かめる
 - スナップショットテスト（`src/**/*.snapshot.test.ts`）: Claude に渡すプロンプトの文面を固定する。スナップショットの書き直しは `pnpm run test:no-coverage --test-update-snapshots`
 - CI の `changes` job が直前のコミットとの差分（`scripts/ci/changes.ts`）から、`mutation` と `e2e` を走らせるか、`mutation` で何を変異させるかを決める。`e2e` は、一覧にあるファイル（README・docs、単体テストなど）だけを変えた PR でだけ省く。`mutation` は変えたコードとテストが届くファイルだけを変異させ、全体は回さない:
   - テスト以外のコード（`src/` のテスト以外と `scripts/ci/changes.ts`・`report.ts`）: 変えたファイル
-  - テスト・スナップショット・`fakes/`: それを（間接にでも）読み込むテストから、相対 import（`import type` を除く）でたどれるコード。パスを組み立てる `import()` は全コードに届くとみなす（`src/modules.test.ts`）
+  - テスト（プロパティベースとスナップショットを除く）・`fakes/`: それを（間接にでも）読み込むテストから、相対 import（`import type` を除く）でたどれるコード。パスを組み立てる `import()` は全コードに届くとみなす（`src/modules.test.ts`）
   - `.mise.toml`・`pnpm-workspace.yaml`・`stryker.config.json`・`ci.yml`・`scripts/ci/mutation.ts`・`select-jobs.ts`: ミュータントのない `src/handler.ts` で Stryker を起動し、初回のテスト実行だけを確かめる
-  - それ以外（README・docs・依存・`tsconfig.json`・`rules/`・消したテストなど）: 回さない
+  - それ以外（README・docs・依存・`tsconfig.json`・`rules/`・プロパティベースとスナップショットのテスト・消したテストなど）: 回さない
 
   main への push でも同じく直前のコミットとの差分だけを回す。全体は `pnpm run test:mutation` で手元で回す。依存の脆弱性は `audit.yml` が週 1 回も確かめる。required check は、すべての job（`workflows`・`dependency-review` を含む）をまとめる `ci-ok`
 - PR には `report` job がカバレッジ（`pnpm test` が書く `lcov.info`）とミューテーションの結果を 1 つのコメントにまとめ、push のたびに同じコメントを書き換える。表は `scripts/ci/summarize.ts` が `test`・`mutation` job の中で作り、job summary にも出す。書き込み権限（`pull-requests: write`）を持つのは `report` job だけで、PR のコードではなく base のコミットの `scripts/ci/comment.ts` を動かす。fork からの PR では token に書き込み権限がないので省き、job summary だけになる。`ci-ok` には含めない
