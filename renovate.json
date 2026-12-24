@@ -46,6 +46,12 @@
     {
       "matchPackageNames": ["jdx/mise"],
       "groupName": "mise"
+    },
+    {
+      "description": "Docker のタグを変えない digest の更新には公開日時がなく、minimumReleaseAge を満たせず renovate/stability-days が pending のまま止まるので、日時がなくても通す",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["digest"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
     }
   ]
 }
