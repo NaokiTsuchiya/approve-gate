@@ -212,7 +212,7 @@ pnpm run build
 コメントは原則書かない。規約は `comment-lint.toml` に書き、CI の `test` job が [comment-lint](https://github.com/NaokiTsuchiya/comment-lint) で確かめる。行内で無視する書き方はない。書いてよいのは次の 3 種類だけ。
 
 - 次の変更を止める制約（「〜しないこと。理由」の形で 2 行まで）
-- 値への行末の短い注記（`300_000; // 5 min`、`permissions:` の各行の用途、`uses:` の SHA の横のバージョン、`overrides` の横の GHSA の ID）
+- 値への行末の短い注記（`minimumReleaseAge: 4320 # 3 days`、`permissions:` の各行の用途、`uses:` の SHA の横のバージョン、`overrides` の横の GHSA の ID）
 - ツールへの指示（`biome-ignore`、`Stryker disable` など）
 
 依存の取り込みは `pnpm-workspace.yaml` で絞る。

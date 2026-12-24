@@ -12,7 +12,7 @@ if (!apiKey) {
   process.exit(2);
 }
 const effort = (process.env.REVIEW_EFFORT ?? "medium") as "low" | "medium" | "high";
-const REVIEW_TIMEOUT_MS = 300_000; // 5 min
+const REVIEW_TIMEOUT_MS = 5 * 60 * 1000;
 const only = process.argv.slice(2);
 const client = new Anthropic({ apiKey });
 const rulesDir = resolve("rules");
