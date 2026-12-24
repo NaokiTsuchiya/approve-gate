@@ -12,7 +12,11 @@ test("system prompt lists every rule with its id and severity", () => {
     { id: "r1", title: "T", severity: "human", locked: false, body: "B", source: "standard" },
     { id: "r2", title: "U", severity: "warning", locked: true, body: "C", source: "repository" },
   ]);
-  assert.match(prompt, /<rule id="r1" severity="human">\n# T\nB\n<\/rule>\n\n<rule id="r2"/);
+  assert.ok(
+    prompt.endsWith(
+      '\n\n<rules>\n<rule id="r1" severity="human">\n# T\nB\n</rule>\n\n<rule id="r2" severity="warning">\n# U\nC\n</rule>\n</rules>',
+    ),
+  );
 });
 
 const NONCE = "0123456789abcdef";
@@ -66,6 +70,7 @@ test("the PR cannot close its own wrapping, because every tag ends with a nonce 
   for (const name of ["body", "diff", "file", "pull_request"]) {
     assert.equal(count(`</${name}-0123456789abcdef>`), 1, name);
   }
+  for (const name of ["body", "diff"]) assert.equal(count(`<${name}-0123456789abcdef>`), 1, name);
   assert.equal(lines.at(-1), "</pull_request-0123456789abcdef>");
 });
 
