@@ -22,7 +22,7 @@ const processJob = (job: Job, deps: WorkerDeps, attempt = FIRST) => runJob(job, 
 const processRecords = (records: SqsRecord[], deps: WorkerDeps, deadline = FIRST.deadline) =>
   runRecords(records, deps, deadline);
 
-const job: Job = { owner: "o", repo: "r", number: 1, installationId: 7, headSha: "head", rerun: false, before: null };
+const job: Job = { owner: "o", repo: "r", number: 1, installationId: 7, headSha: "head", rerun: false, carryFrom: [] };
 
 interface FakeOptions {
   pr?: Partial<PullRequest>;
@@ -248,9 +248,11 @@ test("the check run is created for the PR and its base, and marked as judged whe
   assert.deepEqual(stopped.finishedAs, [{ id: 5, externalId: "judged:1:main" }]);
 });
 
-test("a draft's check run is not marked as judged, so Ready for review is judged", async () => {
-  const draft = setup({ pr: { draft: true } });
+test("a draft's check run fails without a comment and is not marked as judged, so Ready for review is judged", async () => {
+  const draft = setup({ pr: { draft: true }, existingComment: 9 });
   await processJob(job, draft.deps);
+  assert.equal(draft.finished[0]?.conclusion, "action_required");
+  assert.deepEqual(draft.comments, []);
   assert.deepEqual(draft.finishedAs, [{ id: 5, externalId: null }]);
 
   const ready = setup({ checks: [{ id: 5, status: "completed", external_id: "started:1:main" }] });
@@ -447,12 +449,12 @@ test("a push that leaves the diff, title, body and rules as they were carries th
     conclusion,
     summary: first.finished[0]?.summary as string,
   });
-  const pushed = { ...job, before: "old" };
+  const pushed = { ...job, rerun: true, carryFrom: ["head", "old"] };
 
   const approved = setup({ checksAt: { old: [prior("success")] } });
   assert.deepEqual(await processJob(pushed, approved.deps), { verdict: "approve", costUsd: 0 });
   assert.deepEqual(approved.reviewed, []);
-  assert.deepEqual(approved.asked, ["head", "old"]);
+  assert.deepEqual(approved.asked, ["head", "head", "old"]);
   assert.deepEqual(approved.events, ["start", "finish", "approve head"]);
   assert.equal(
     approved.finished[0]?.summary,
@@ -487,12 +489,24 @@ test("a push that leaves the diff, title, body and rules as they were carries th
   assert.deepEqual(observed.reviewed, ["o/r"]);
 });
 
+test("a repeated push carries the verdict over from the same commit before the one it replaced", async () => {
+  const first = setup();
+  await processJob(job, first.deps);
+  const external_id = first.finishedAs[0]?.externalId as string;
+  const prior: CheckRun = { id: 3, status: "completed", external_id, conclusion: "success", summary: "ok" };
+  const repeated = setup({ checks: [prior] });
+  const pushed = { ...job, rerun: true, carryFrom: ["head", "old"] };
+  assert.deepEqual(await processJob(pushed, repeated.deps), { verdict: "approve", costUsd: 0 });
+  assert.deepEqual(repeated.asked, ["head", "head"]);
+  assert.equal(repeated.logs[0]?.inheritedFrom, "head");
+});
+
 test("a verdict is not carried over when what was judged differs, or when the delivery is not a push", async () => {
   const first = setup();
   await processJob(job, first.deps);
   const judgedAs = first.finishedAs[0]?.externalId as string;
   const prior: CheckRun = { id: 3, status: "completed", external_id: judgedAs, conclusion: "success", summary: "ok" };
-  const pushed = { ...job, before: "old" };
+  const pushed = { ...job, rerun: true, carryFrom: ["head", "old"] };
 
   const retitled = setup({ checksAt: { old: [prior] }, pr: { title: "another" } });
   assert.deepEqual(await processJob(pushed, retitled.deps), { verdict: "approve", costUsd: 0.2 });

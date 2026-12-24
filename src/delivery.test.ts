@@ -28,18 +28,22 @@ test("pull_request with metadata becomes a job", () => {
     number: 12,
     installationId: 7,
     headSha: "sha12",
-    rerun: false,
-    before: null,
+    rerun: true,
+    carryFrom: ["sha12"],
   });
 });
 
-test("a push carries the commit it replaced, so its verdict can be carried over; other events carry none", () => {
-  const delivery = (action: string, before?: string) =>
-    jobFromDelivery(JSON.stringify({ ...common, action, pull_request: pullRequest(12), before }));
-  assert.equal(delivery("synchronize", "old")?.before, "old");
-  assert.equal(delivery("synchronize")?.before, null);
-  assert.equal(delivery("opened", "old")?.before, null);
-  assert.equal(delivery("converted_to_draft", "old")?.before, null);
+test("a push and a reopen judge again, carrying over from the same commit first and then the one replaced", () => {
+  const delivery = (action: string, before?: string) => {
+    const job = jobFromDelivery(JSON.stringify({ ...common, action, pull_request: pullRequest(12), before }));
+    return [job?.rerun, job?.carryFrom];
+  };
+  assert.deepEqual(delivery("synchronize", "old"), [true, ["sha12", "old"]]);
+  assert.deepEqual(delivery("synchronize"), [true, ["sha12"]]);
+  assert.deepEqual(delivery("reopened", "old"), [true, ["sha12"]]);
+  assert.deepEqual(delivery("opened", "old"), [false, []]);
+  assert.deepEqual(delivery("ready_for_review", "old"), [false, []]);
+  assert.deepEqual(delivery("converted_to_draft", "old"), [true, []]);
 });
 
 test("raw pull_request payload without metadata is understood", () => {
@@ -74,12 +78,12 @@ test("re-run of our own check run becomes a rerun job; other check runs do not",
     installationId: 7,
     headSha: "abc",
     rerun: true,
-    before: null,
+    carryFrom: [],
   });
   assert.equal(jobFromDelivery(JSON.stringify(theirs)), null);
 });
 
-const job: Job = { owner: "o", repo: "r", number: 1, installationId: 7, headSha: "new", rerun: false, before: null };
+const job: Job = { owner: "o", repo: "r", number: 1, installationId: 7, headSha: "new", rerun: false, carryFrom: [] };
 
 const open = { number: 1, state: "open", head: { sha: "new" }, base: { ref: "main" } };
 const run = (external_id: string | null, status = "completed", id = 5): CheckRun => ({ id, status, external_id });
@@ -224,7 +228,7 @@ test("without a header, a payload with a check_run is a check_run event", () => 
     installationId: 7,
     headSha: "abc",
     rerun: true,
-    before: null,
+    carryFrom: [],
   });
   assert.equal(jobFromDelivery(JSON.stringify({ ...both, action: "opened" })), null);
 });
@@ -272,14 +276,14 @@ test("approve-gate labels and conversion to draft re-evaluate the same commit; o
       installationId: 7,
       headSha: "sha5",
       rerun: true,
-      before: null,
+      carryFrom: [],
     });
     assert.equal(delivery(action, "bug"), null);
     assert.equal(delivery(action, "my approve-gate"), null);
     assert.equal(delivery(action), null);
   }
   assert.equal(delivery("converted_to_draft")?.rerun, true);
-  for (const action of ["opened", "synchronize", "reopened", "ready_for_review"])
+  for (const action of ["opened", "ready_for_review"])
     assert.equal(delivery(action, "approve-gate/human")?.rerun, false);
 });
 
@@ -293,7 +297,7 @@ test("changing the base branch re-evaluates the same commit; other edits are ign
     installationId: 7,
     headSha: "sha5",
     rerun: true,
-    before: null,
+    carryFrom: [],
   });
   assert.equal(edited({ title: { from: "old" } }), null);
   assert.equal(edited({}), null);

@@ -126,19 +126,19 @@ async function settle(
   outcome: Outcome,
   record: string[] | null,
   deps: WorkerDeps,
-): Promise<void> {
+): Promise<boolean> {
   try {
     const moved = movedSince(pr, await github.pull(job.number));
     if (moved) {
       deps.log({ event: "stale", ...where(job), reason: moved });
-      return;
+      return false;
     }
   } catch (error) {
     deps.log({ event: "recheck-error", ...where(job), error: String(error) });
-    return;
+    return false;
   }
   await settleApproval(github, job, outcome, record, deps);
-  await comment(github, job, outcome, deps);
+  return true;
 }
 
 const STOPPED: GateResult = {
@@ -176,7 +176,7 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
       gateSwitch === "off"
         ? STOPPED
         : await runGate(`${job.owner}/${job.repo}`, pr, {
-            files: () => github.files(job.number),
+            files: () => github.files(job.number, job.headSha),
             sharedWith: async () => (await github.pullsWithHead(job.headSha)).filter((n) => n !== job.number),
             labelEvents: () => github.labelEvents(job.number),
             tip: (branch) => github.tip(branch),
@@ -185,9 +185,11 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
             review: (rules, context) => deps.review(rules, context, attempt.deadline),
             reviewer: [deps.model, deps.effort, deps.version].join(" "),
             inherit: async (fingerprint) => {
-              if (job.before === null) return null;
-              const prior = inheritable(await github.checks(CHECK_NAME, job.before, deps.appId), pr, fingerprint);
-              return prior && { ...prior, from: job.before };
+              for (const from of job.carryFrom) {
+                const prior = inheritable(await github.checks(CHECK_NAME, from, deps.appId), pr, fingerprint);
+                if (prior) return { ...prior, from };
+              }
+              return null;
             },
           });
     const mode = gateSwitch === "observe" ? "observe" : result.mode;
@@ -205,7 +207,8 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
     };
     const outcome = withAudit(mode === "observe" ? observed(result.outcome) : result.outcome, audit);
     await github.finishCheck(checkId, outcome, result.judged ? judgedId(pr, result.fingerprint) : null);
-    await settle(github, job, pr, outcome, auditLines(audit), deps);
+    const settled = await settle(github, job, pr, outcome, auditLines(audit), deps);
+    if (settled && result.judged) await comment(github, job, outcome, deps);
     deps.log({
       event: "verdict",
       ...where(job),
@@ -237,7 +240,7 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
     deps.log({ event: "error", ...where(job), error: message });
     const outcome = humanOutcome(`gate がエラーで止まった: ${message}\n\nやり直すときは check run の Re-run を使う。`);
     await github.finishCheck(checkId, outcome, ids.judged);
-    await settle(github, job, pr, outcome, null, deps);
+    if (await settle(github, job, pr, outcome, null, deps)) await comment(github, job, outcome, deps);
     return { error: message };
   }
 }

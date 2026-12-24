@@ -134,7 +134,14 @@ const readme: FakeFile = {
 async function stubPullRequest(number: number, headSha: string, files: FakeFile[]): Promise<void> {
   const stubs = [
     { request: { method: "GET", urlPath: `${REPO_PATH}/pulls/${number}` }, response: pullRequest(number, headSha) },
-    { request: { method: "GET", urlPath: `${REPO_PATH}/pulls/${number}/files` }, response: files },
+    {
+      request: { method: "GET", urlPath: `${REPO_PATH}/pulls/${number}/files` },
+      response: files.map((file) => ({
+        sha: null,
+        contents_url: `${WIREMOCK}/contents/${file.filename}?ref=${headSha}`,
+        ...file,
+      })),
+    },
     {
       request: {
         method: "POST",

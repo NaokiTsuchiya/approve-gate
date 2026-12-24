@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, globSync, readFileSync } from "node:fs";
-import { importsOf, mutationTargets, runsE2e } from "./changes.ts";
+import { importsOf, mutationTargets, runsE2e, runsFormal } from "./changes.ts";
 
 const changed = execFileSync("git", ["diff", "--name-only", "HEAD^1", "HEAD"], { encoding: "utf8" })
   .split("\n")
@@ -12,9 +12,11 @@ const graph = new Map(
   ]),
 );
 const targets = mutationTargets(changed, graph);
+const affecting = process.env.GITHUB_EVENT_NAME === "pull_request" ? changed : null;
 const outputs = {
   mutation: targets.length !== 0,
-  e2e: runsE2e(process.env.GITHUB_EVENT_NAME === "pull_request" ? changed : null),
+  e2e: runsE2e(affecting),
+  formal: runsFormal(affecting),
   "mutation-targets": targets.join(","),
 };
 const output = Object.entries(outputs)

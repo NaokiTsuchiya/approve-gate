@@ -159,7 +159,7 @@ test("draft PRs are not reviewed", async () => {
     inheritedFrom: null,
     outcome: {
       verdict: "needs_human",
-      conclusion: "neutral",
+      conclusion: "action_required",
       title: "draft は判定しない",
       summary: "Ready for review にすると判定する。",
       annotations: [],

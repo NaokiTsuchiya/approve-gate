@@ -9,7 +9,7 @@ const REPORT = [
   "scripts/ci/comment.ts",
 ];
 
-const E2E_UNAFFECTED = [
+const APP_UNAFFECTED = [
   ...DOCS,
   ...REPORT,
   "src/**/*.test.ts",
@@ -20,8 +20,18 @@ const E2E_UNAFFECTED = [
   "scripts/eval/**",
 ];
 
+const E2E_UNAFFECTED = [...APP_UNAFFECTED, "formal/**"];
+const FORMAL_UNAFFECTED = [...APP_UNAFFECTED, "e2e/**"];
+
+const affects = (changed: readonly string[] | null, unaffected: readonly string[]) =>
+  changed === null || changed.some((file) => !unaffected.some((glob) => matchesGlob(file, glob)));
+
 export function runsE2e(changed: readonly string[] | null): boolean {
-  return changed === null || changed.some((file) => !E2E_UNAFFECTED.some((glob) => matchesGlob(file, glob)));
+  return affects(changed, E2E_UNAFFECTED);
+}
+
+export function runsFormal(changed: readonly string[] | null): boolean {
+  return affects(changed, FORMAL_UNAFFECTED);
 }
 
 export type Imports = readonly string[] | "any";

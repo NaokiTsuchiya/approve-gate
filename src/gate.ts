@@ -55,7 +55,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       inheritedFrom: null,
       outcome: {
         verdict: "needs_human",
-        conclusion: "neutral",
+        conclusion: "action_required",
         title: "draft は判定しない",
         summary: "Ready for review にすると判定する。",
         annotations: [],

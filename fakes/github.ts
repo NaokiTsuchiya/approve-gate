@@ -19,7 +19,8 @@ export interface FakePullRequest {
 export type FakeFile = Pick<
   Schemas["diff-entry"],
   "filename" | "previous_filename" | "status" | "additions" | "deletions" | "changes" | "patch"
->;
+> &
+  Partial<Pick<Schemas["diff-entry"], "contents_url" | "sha">>;
 
 type CheckRunSchema = Schemas["check-run"];
 
@@ -274,7 +275,15 @@ export class FakeGitHub {
     {
       method: "GET",
       pattern: /^\/pulls\/(\d+)\/files$/,
-      handle: (m, { repo, url }) => json(this.page(repo.files.get(Number(m[1])) ?? [], url)),
+      handle: (m, { repo, url }) => {
+        const head = repo.pulls.get(Number(m[1]))?.head.sha;
+        const files = (repo.files.get(Number(m[1])) ?? []).map((file) => ({
+          sha: null,
+          contents_url: `${url.origin}/contents/${file.filename}?ref=${head}`,
+          ...file,
+        }));
+        return json(this.page(files, url));
+      },
     },
     {
       method: "GET",

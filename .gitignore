@@ -3,3 +3,4 @@ dist/
 reports/
 .stryker-tmp/
 lcov.info
+formal/.cache/
