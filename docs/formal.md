@@ -13,6 +13,59 @@ webhook の配信を受けてから check run と approve を書くまでを TLA
 
 「配信を処理し終えたとき」の 3 つは、webhook が届いて判定が終わるまでの間は保証しない。たとえば、承認したあとで `approve-gate/human` のラベルを付けても、判定し直すまでは前の結果が残る。
 
+## 状態遷移
+
+仕様の全状態は約 1700 万あるので図にはできない。ここでは、配信 1 件の処理と、1 つのコミットの check run に分けて示す。図は手で書いたもので、正は `formal/ApproveGate.tla`。
+
+### 配信 1 件の処理
+
+状態の名前は仕様の `pc`、矢印は GitHub の呼び出し 1 回（配信の受け取りを除く）。どの矢印の間にも、push・ラベル・base の付け替えなどが割り込みうる。
+
+```mermaid
+stateDiagram-v2
+  [*] --> idle
+  idle --> load: 配信を受け取る
+  load --> list: PR を読む
+  list --> idle: 判定しない
+  list --> start: 新しく判定
+  list --> labels: 実行中のものを引き継ぐ
+  list --> finish: 引き継ぐ（draft）
+  start --> labels: check run を作る
+  start --> finish: check run を作る（draft）
+  labels --> judge: ラベルの履歴を読む
+  judge --> finish: 差分を読んで判定する
+  finish --> recheck: check run を閉じる
+  recheck --> idle: 変わった
+  recheck --> settle: 変わっていない
+  settle --> idle: approve を付ける・取り下げる
+```
+
+`list` では check run を読み、PR が閉じている・head が古い・判定済みのときは判定しない。`recheck` では PR を読み直し、判定の間に変わっていれば PR に触らずに終える。どこで落ちても `idle` に戻り、配信は SQS に戻って `load` からやり直す。判定がエラーになったときと、差分が別のコミットのものだったときは、「人に委ねる」として `finish` に進む。
+
+### 1 つのコミットの check run
+
+required check を通るのは「合格」だけ。「判定済み」は、同じ PR と base について判定を終えた印（`external_id` の `judged:`）が付いていることを指す。
+
+```mermaid
+stateDiagram-v2
+  state "なし" as none
+  state "実行中" as running
+  state "合格（success、判定済み）" as success
+  state "人に委ねる（action_required、判定済み）" as human
+  state "draft（action_required、未判定）" as draft
+  [*] --> none
+  none --> running: 判定を始める
+  running --> running: 途中で落ち、再送で引き継ぐ
+  running --> success: 承認してよい
+  running --> human: 承認できない・エラー
+  running --> draft: PR が draft
+  success --> running: 判定し直す
+  human --> running: 判定し直す
+  draft --> running: Ready for review など
+```
+
+判定し直すのは、push（前のコミットへ戻る force-push を含む）・開き直し・ラベル・base の付け替え・draft への切り替え・Re-run のとき。閉じた check run は書き換えず、新しく作る。required check は最新の check run で決まるので、図は最新のものの状態を示す。
+
 ## 調べ方
 
 `pnpm run formal` は次の 3 つを確かめる。CI では `formal` job が回す。
