@@ -230,7 +230,7 @@ Spec == Init /\ [][Next]_vars
 ---------------------------------------------------------------------------
 \* 不変条件
 
-Quiet == queue = {} /\ \A w \in Workers : jobs[w].pc = "idle"
+Quiet == (\A d \in queue : d.event = "closed") /\ \A w \in Workers : jobs[w].pc = "idle"
 
 \* いつでも: マージできる状態の PR で check が通っているなら、
 \* そのコミット自身の差分を読んで、承認してよいと判定している

@@ -13,7 +13,7 @@ const INVARIANTS = ["PassingWasJudged", "PassingIsCurrent", "ApprovalIsCurrent",
 
 interface Model {
   name: string;
-  module?: string;
+  module?: "Conformance" | "Unbounded";
   workers?: string[];
   maxChanges: number;
   maxFaults: number;
@@ -54,15 +54,26 @@ const WEAKENED: Model[] = [
   },
 ];
 
-const FULL: Model = { name: "実装どおり", maxChanges: 3, maxFaults: 1 };
+const UNLIMITED = 1_000_000;
+const FULL: Model = {
+  name: "実装どおり、回数の上限なし",
+  module: "Unbounded",
+  maxChanges: UNLIMITED,
+  maxFaults: UNLIMITED,
+};
 
 const set = (values: readonly string[]) => `{${values.map((value) => JSON.stringify(value)).join(", ")}}`;
 
 function config(model: Model): string {
   const conformance = model.module === "Conformance";
+  const behavior = {
+    ApproveGate: "SPECIFICATION Spec",
+    Conformance: "INIT ConformanceInit\nNEXT ConformanceNext",
+    Unbounded: "INIT UnboundedInit\nNEXT Next\nVIEW Same",
+  }[model.module ?? "ApproveGate"];
   const invariants = model.violates ? [model.violates] : INVARIANTS;
   return [
-    conformance ? "INIT ConformanceInit\nNEXT ConformanceNext" : "SPECIFICATION Spec",
+    behavior,
     "CONSTANTS",
     `  Commits = ${set(conformance ? COMMITS : COMMITS.slice(0, 2))}`,
     `  Bases = ${set(BASES)}`,
