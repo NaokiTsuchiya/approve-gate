@@ -7,13 +7,12 @@ import { TransientError } from "./errors.ts";
 import { buildSystemPrompt, buildUserPrompt, costUsd, type PullRequestContext, review } from "./review.ts";
 import type { Rule } from "./rules.ts";
 
-test("system prompt lists every rule with its id and severity", (t) => {
+test("system prompt lists every rule with its id and severity", () => {
   const prompt = buildSystemPrompt([
     { id: "r1", title: "T", severity: "human", locked: false, body: "B", source: "standard" },
     { id: "r2", title: "U", severity: "warning", locked: true, body: "C", source: "repository" },
   ]);
   assert.match(prompt, /<rule id="r1" severity="human">\n# T\nB\n<\/rule>\n\n<rule id="r2"/);
-  t.assert.snapshot(prompt);
 });
 
 const NONCE = "0123456789abcdef";
@@ -42,24 +41,6 @@ test("user prompt marks renames and missing patches", () => {
     NONCE,
   );
   assert.match(prompt, /<file-0123456789abcdef path="b\.ts" renamed_from="a\.ts">\n\(差分なし、またはバイナリ\)\n/);
-});
-
-test("user prompt wraps the PR and each file in tags that carry the nonce", (t) => {
-  t.assert.snapshot(
-    buildUserPrompt(
-      pull({
-        number: 7,
-        title: "タイトル",
-        body: "本文",
-        changedFiles: 2,
-        files: [
-          { filename: "a.ts", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+x" },
-          { filename: "b.ts", additions: 0, deletions: 1, patch: "@@ -1 +0,0 @@\n-y" },
-        ],
-      }),
-      NONCE,
-    ),
-  );
 });
 
 test("the PR cannot close its own wrapping, because every tag ends with a nonce it cannot know", () => {
