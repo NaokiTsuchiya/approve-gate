@@ -122,10 +122,10 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: 2026.12.14
-          install_args: aqua:jdx/jactionlint
+          install_args: github:jdx/arbitre
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: jactionlint --online
+        run: arbitre --online
 
   dependency-review:
     if: github.event_name == 'pull_request'

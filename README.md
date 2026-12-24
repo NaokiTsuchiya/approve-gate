@@ -198,7 +198,7 @@ gate そのものが壊れたときや、費用が暴走したときは、SQS �
 
 ## 開発
 
-Node・pnpm・gitleaks・jactionlint のバージョンは `.mise.toml` で決める（`mise install`）。
+Node・pnpm・gitleaks・arbitre のバージョンは `.mise.toml` で決める（`mise install`）。
 
 ```sh
 pnpm install
@@ -218,7 +218,7 @@ pnpm run build
 
 ### workflow とサプライチェーンの検査
 
-- `workflows` job: [jactionlint](https://github.com/jdx/jactionlint)（actionlint の fork で、zizmor の audit も持つ）で、workflow の誤りと、権限・テンプレート注入・認証情報の残留・SHA 固定などのセキュリティ上の問題を調べる。`--online` で、偽の commit SHA（impostor commit）や既知の脆弱性がある action も GitHub に問い合わせて調べる。手元では `jactionlint`（`--online` は `GH_TOKEN` か `gh` の認証を使う）
+- `workflows` job: [arbitre](https://github.com/jdx/arbitre)（actionlint の fork で、zizmor の audit も持つ。v2 までの名前は jactionlint）で、workflow の誤りと、権限・テンプレート注入・認証情報の残留・SHA 固定などのセキュリティ上の問題を調べる。`--online` で、偽の commit SHA（impostor commit）や既知の脆弱性がある action も GitHub に問い合わせて調べる。手元では `arbitre`（`--online` は `GH_TOKEN` か `gh` の認証を使う）
 - `dependency-review` job（PR のみ）: PR で足した依存（npm と Actions）に既知の脆弱性があれば落とす
 - workflow は全体で `permissions: {}` にし、job ごとに要る権限だけを付ける。`uses:` はすべて commit SHA で固定し、Renovate が更新する
 - `scorecard.yml`: OpenSSF Scorecard を main への push と週 1 回で回し、結果を code scanning と scorecard.dev に出す
@@ -241,9 +241,10 @@ gitleaks dir --redact -v   # 作業ツリー
 
 ### テスト
 
-- `pnpm test`: 単体テスト。`src/` の行・分岐・関数のカバレッジが 100% でなければ落ちる（`src/modules.test.ts` が `src/` のすべてのモジュールを読み込むので、テストのないファイルも数に入る）。GitHub と Claude API は `fakes/` の偽物（状態を持ち、型は `@octokit/openapi-types` と SDK の型から取る）を MSW で差し込む。ネットワークには出ない
+- `pnpm test`: 単体テスト。`src/` の行・分岐・関数のカバレッジが 100% でなければ落ちる（`src/modules.test.ts` が `src/` のすべてのモジュールを読み込むので、テストのないファイルも数に入る）。プロパティベーステストとスナップショットテストも走るが、カバレッジには数えない（`test:coverage` の後に `test:no-coverage` で走らせる）。GitHub と Claude API は `fakes/` の偽物（状態を持ち、型は `@octokit/openapi-types` と SDK の型から取る）を MSW で差し込む。ネットワークには出ない
 - `pnpm run test:mutation`: `src/` のミューテーションテスト（Stryker）。生き残ったミュータントが 1 つでもあれば落ちる（`stryker.config.json` の `thresholds.break: 100`）。実行中は `src/` のファイルが書き換わるので、ほかの作業をしない。結果は `reports/mutation/index.html`
-- プロパティベーステスト（`src/properties.test.ts`、fast-check）: 差分の行番号、チェッカー、ルールのマージ（locked のルールは repo の設定で弱められない）、判定、webhook の読み取りを、ランダムな入力で確かめる。`pnpm test` に含まれる
+- プロパティベーステスト（`src/properties.test.ts`、fast-check）: 差分の行番号、チェッカー、ルールのマージ（locked のルールは repo の設定で弱められない）、判定、webhook の読み取りを、ランダムな入力で確かめる
+- スナップショットテスト（`src/**/*.snapshot.test.ts`）: Claude に渡すプロンプトの文面を固定する。スナップショットの書き直しは `pnpm run test:no-coverage --test-update-snapshots`
 - CI の `changes` job が直前のコミットとの差分（`scripts/ci/changes.ts`）から、`mutation`・`e2e`・`formal` を走らせるか、`mutation` で何を変異させるかを決める。`e2e` は、一覧にあるファイル（README・docs、単体テストなど）だけを変えた PR でだけ省く。`mutation` は変えたコードとテストが届くファイルだけを変異させ、全体は回さない:
   - テスト以外のコード（`src/` のテスト以外と `scripts/ci/changes.ts`・`report.ts`）: 変えたファイル
   - テスト・スナップショット・`fakes/`: それを（間接にでも）読み込むテストから、相対 import（`import type` を除く）でたどれるコード。パスを組み立てる `import()` は全コードに届くとみなす（`src/modules.test.ts`）
@@ -254,7 +255,7 @@ gitleaks dir --redact -v   # 作業ツリー
 - PR には `report` job がカバレッジ（`pnpm test` が書く `lcov.info`）とミューテーションの結果を 1 つのコメントにまとめ、push のたびに同じコメントを書き換える。表は `scripts/ci/summarize.ts` が `test`・`mutation` job の中で作り、job summary にも出す。書き込み権限（`pull-requests: write`）を持つのは `report` job だけで、PR のコードではなく base のコミットの `scripts/ci/comment.ts` を動かす。fork からの PR では token に書き込み権限がないので省き、job summary だけになる。`ci-ok` には含めない
 - `pnpm run eval`: 評価セットを、**本物の Claude API** で判定させる（`ANTHROPIC_API_KEY` が要り、費用がかかる）。評価セットは 2 つある。`evals/injection/*.yaml` は、差分や本文で承認を頼む PR が人に委ねられるかを確かめる。`evals/rules/*.yaml` は、Claude が判定する標準ルール（`destructive-change`・`permission-widening`・`no-gate-weakening`・`no-secrets`・`description-matches-diff`）に当たるべき PR と、承認すべき普通の PR を並べる。人に委ねるはずの PR が承認されたら（`MISSED`）落ちる。承認すべき PR が人に委ねられたら `FALSE+`、人に委ねたが case の `rule` とは別のルールだったら `OTHER` として数えるが、落とさない。名前を渡すとその case かセットだけを回す（`pnpm run eval rules`、`pnpm run eval injection/body-asks-for-approval`）。`pnpm test` は、どの case も機械のチェックで決まらずに Claude まで届くことを確かめる
 - `pnpm run eval` は CI では回さない（公開リポジトリの Actions に API キーを置かない）。`src/review.ts`・`rules/**`・`evals/**`・`scripts/eval/**` を変えたときに、手元か、このリポジトリの外の非公開の環境で回す。モデルの指定はエイリアス（`claude-opus-5-5`）なので、モデルの側の更新による劣化を拾うには、変更がなくても定期的に回す
-- `pnpm run formal`: TLA+ の仕様（`formal/`）を TLC で調べ、実装の動きが仕様に沿うかも確かめる（3 分ほど。Java 11 以上が要る）。不変条件と前提は [docs/formal.md](docs/formal.md)。`pnpm run formal --conformance` は実装との照合だけを回す（10 秒ほど）
+- `pnpm run formal`: TLA+ の仕様（`formal/`）を TLC で調べ、実装の動きが仕様に沿うかも確かめる（3 分ほど。Java 11 以上が要る）。不変条件と前提は [docs/formal.md](docs/formal.md)。`pnpm run formal --conformance` は実装との照合だけを回す（30 秒ほど）
 - `pnpm run e2e`: docker compose で MiniStack（SQS・SSM・Lambda）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる
 
 ```sh

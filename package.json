@@ -7,7 +7,9 @@
     "node": ">=26"
   },
   "scripts": {
-    "test": "node --test --experimental-test-coverage --test-coverage-include='src/**/*.ts' --test-coverage-include=scripts/ci/changes.ts --test-coverage-include=scripts/ci/report.ts --test-coverage-exclude='**/*.test.ts' --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=lcov.info 'src/**/*.test.ts' 'scripts/**/*.test.ts'",
+    "test": "pnpm run test:coverage && pnpm run test:no-coverage",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include='src/**/*.ts' --test-coverage-include=scripts/ci/changes.ts --test-coverage-include=scripts/ci/report.ts --test-coverage-exclude='**/*.test.ts' --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=lcov.info 'src/**/!(properties|*.snapshot).test.ts' 'scripts/**/*.test.ts'",
+    "test:no-coverage": "node --test src/properties.test.ts 'src/**/*.snapshot.test.ts'",
     "test:mutation": "stryker run",
     "eval": "node scripts/eval/run.ts",
     "e2e": "node --test 'e2e/**/*.test.ts'",
@@ -37,7 +39,7 @@
     "@stryker-mutator/core": "10.2.0",
     "@types/node": "26.6.12",
     "esbuild": "0.28.2",
-    "fast-check": "4.11.1",
+    "fast-check": "5.0.1",
     "msw": "3.0.13",
     "typescript": "7.1.2"
   }
