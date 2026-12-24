@@ -1,0 +1,43 @@
+[directives]
+extra = ['^arbitre\s+ignore=', '^Stryker (disable|restore) ']
+
+[rules.block-comment]
+message = "ブロックコメントは使わない"
+
+[rules.docblock]
+message = "ブロックコメントは使わない"
+tags = []
+
+[rules.file-header]
+message = "ファイル冒頭の説明コメントは書かない (README.md か docs/ へ)"
+
+[rules.max-lines]
+max = 2
+message = "コメントは 2 行まで (詳細は docs/ か PR 本文へ)"
+
+[rules.required-pattern]
+pattern = "ないこと"
+message = "コメントは「〜しないこと。理由」の形で、次の変更を止める制約だけを書く (それ以外は消す)"
+
+[rules.forbidden-pattern]
+patterns = ["以前は|かつて|当初|従来|実測|旧"]
+except = ["復旧"]
+message = "経緯は書かない (PR 本文へ)"
+
+[rules.trailing-note]
+max-length = 60
+forbidden = ["。"]
+message = "行末コメントを書けるのは permissions の各行、uses: の SHA、リテラル値の直後だけ。値への注記は名前や単位を数語で (60 文字以内、文にしない)"
+
+[[rules.trailing-note.allow]]
+code = '^\s*(actions|attestations|checks|contents|deployments|discussions|id-token|issues|models|packages|pages|pull-requests|security-events|statuses):\s*(read|write|none)\s*$'
+
+[[rules.trailing-note.allow]]
+code = '^\s*(-\s+)?uses:\s*\S+@[0-9a-f]{40}\s*$'
+text = '^v?\d+(\.\d+)*$'
+message = "uses: の SHA の横に書けるのはバージョン表記だけ"
+
+[[rules.trailing-note.allow]]
+code = '^\s+(@[\w.-]+/)?[\w.-]+@[^:]+:\s*\S+\s*$'
+text = '^GHSA(-[0-9a-z]{4}){3}(, GHSA(-[0-9a-z]{4}){3})*$'
+message = "pnpm の overrides の横に書けるのは GHSA の ID だけ"
