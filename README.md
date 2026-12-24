@@ -25,6 +25,8 @@ gate は承認するかどうかを決めるだけで、直し方は求めない
 
 check run の本文の末尾と approve のレビューには、判定の記録を書く。判定したコミット、base ブランチと設定を読んだコミット、機械のチェックと Claude が見たルールの id、応答したモデルと effort、gate のバージョン。
 
+判定は webhook が届いてから始まる。承認済みの PR に `approve-gate/human` のラベルを付けても、判定し直すまでは前の合格でマージできる。すぐに止めたいときは、auto-merge を切るか draft に戻す。gate が守ることと守れないことは [docs/architecture.md](docs/architecture.md#gate-が守ること)。
+
 ## ルール
 
 標準ルールは `rules/<セット名>/*.md`（front matter に `id` / `title` / `severity` / `locked`、機械で確かめるルールは `check` / `with`）。
