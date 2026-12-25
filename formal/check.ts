@@ -97,7 +97,16 @@ async function check(model: Model, index: number, workers: number): Promise<bool
   writeFileSync(join(dir, `${module}.cfg`), config(model));
 
   const started = performance.now();
-  const args = ["-XX:+UseParallelGC", "-cp", JAR, "tlc2.TLC", "-workers", String(workers), module];
+  const args = [
+    "-XX:+UseParallelGC",
+    `-Djava.io.tmpdir=${dir}`,
+    "-cp",
+    JAR,
+    "tlc2.TLC",
+    "-workers",
+    String(workers),
+    module,
+  ];
   const java = spawn("java", args, { cwd: dir, stdio: ["ignore", "pipe", "inherit"] });
   let output = "";
   java.stdout.setEncoding("utf8").on("data", (chunk) => {
