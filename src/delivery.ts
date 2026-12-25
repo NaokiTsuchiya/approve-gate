@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 
 export const CHECK_NAME = "approve-gate";
@@ -45,6 +46,18 @@ const CheckRunDelivery = z.object({
   }),
 });
 
+const WorkflowRunDelivery = z.object({
+  action: z.literal("completed"),
+  installation: Installation,
+  repository: Repository,
+  workflow_run: z.object({
+    event: z.literal("pull_request"),
+    path: z.string(),
+    head_sha: z.string(),
+    pull_requests: z.tuple([z.object({ number: z.number().int() })], z.unknown()),
+  }),
+});
+
 export interface Job {
   owner: string;
   repo: string;
@@ -53,6 +66,7 @@ export interface Job {
   headSha: string;
   rerun: boolean;
   carryFrom: string[];
+  workflow?: string;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -67,7 +81,7 @@ function unwrap(body: string): { event: unknown; payload: unknown } {
 
 function eventOf(event: unknown, payload: unknown): unknown {
   if (event !== undefined || !isObject(payload)) return event;
-  return "check_run" in payload ? "check_run" : "pull_request";
+  return ["check_run", "workflow_run"].find((key) => key in payload) ?? "pull_request";
 }
 
 function carryFrom(action: string, headSha: string, before: string | undefined): string[] {
@@ -107,6 +121,21 @@ export function jobFromDelivery(body: string): Job | null {
         headSha: check_run.head_sha,
         rerun: true,
         carryFrom: [],
+      };
+    }
+    case "workflow_run": {
+      const parsed = WorkflowRunDelivery.safeParse(payload);
+      if (!parsed.success) return null;
+      const { installation, repository, workflow_run } = parsed.data;
+      return {
+        owner: repository.owner.login,
+        repo: repository.name,
+        number: workflow_run.pull_requests[0].number,
+        installationId: installation.id,
+        headSha: workflow_run.head_sha,
+        rerun: true,
+        carryFrom: [workflow_run.head_sha],
+        workflow: workflow_run.path,
       };
     }
     default:
@@ -169,16 +198,28 @@ export function judgedId(pr: Judged, fingerprint: string | null): string {
   return fingerprint === null ? judged : `${judged}:${fingerprint}`;
 }
 
-function isJudged(run: CheckRun | null, pr: Judged): boolean {
+function isJudged(run: CheckRun | null, pr: Judged): run is CheckRun & { external_id: string } {
   const { judged } = checkIds(pr);
   return run?.external_id === judged || run?.external_id?.startsWith(`${judged}:`) === true;
+}
+
+const workflowKey = (workflow: string) => createHash("sha256").update(workflow).digest("hex").slice(0, 8);
+
+export function withWorkflows(fingerprint: string, workflows: string[]): string {
+  return [fingerprint, ...workflows.map(workflowKey)].join(".");
+}
+
+function usedWorkflow(run: CheckRun | null, pr: Judged, workflow: string): boolean {
+  if (!isJudged(run, pr)) return false;
+  const fingerprint = run.external_id.slice(checkIds(pr).judged.length);
+  return fingerprint.split(".").includes(workflowKey(workflow));
 }
 
 export function latestCheck(runs: CheckRun[]): CheckRun | null {
   return runs.reduce<CheckRun | null>((latest, run) => (latest && latest.id > run.id ? latest : run), null);
 }
 
-export type Skip = "closed" | "superseded" | "already-reviewed";
+export type Skip = "closed" | "superseded" | "ci-unused" | "already-reviewed";
 
 export function skipReason(
   job: Job,
@@ -187,6 +228,8 @@ export function skipReason(
 ): Skip | null {
   if (pr.state !== "open") return "closed";
   if (pr.head.sha !== job.headSha) return "superseded";
+  if (job.workflow !== undefined && resumableCheck(pr, latest) === null && !usedWorkflow(latest, pr, job.workflow))
+    return "ci-unused";
   if (isJudged(latest, pr) && !job.rerun) return "already-reviewed";
   return null;
 }

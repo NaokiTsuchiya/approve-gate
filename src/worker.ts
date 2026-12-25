@@ -38,6 +38,8 @@ export type GitHubClient = Pick<
   | "checks"
   | "pullsWithHead"
   | "labelEvents"
+  | "ciJobs"
+  | "annotations"
   | "startCheck"
   | "finishCheck"
   | "findComment"
@@ -69,7 +71,8 @@ export interface WorkerDeps {
   log(entry: Record<string, unknown>): void;
 }
 
-export type JobResult = { skipped: Skip } | { verdict: Verdict; costUsd: number } | { error: string };
+export type JobResult =
+  { skipped: Skip } | { waitingFor: string } | { verdict: Verdict; costUsd: number } | { error: string };
 
 export interface SqsRecord {
   messageId: string;
@@ -154,6 +157,7 @@ const STOPPED: GateResult = {
   model: null,
   fingerprint: null,
   inheritedFrom: null,
+  waitingFor: null,
   outcome: humanOutcome("gate を止めているので判定していない（kill switch）。人がレビューする。"),
 };
 
@@ -179,6 +183,8 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
             files: () => github.files(job.number, job.headSha),
             sharedWith: async () => (await github.pullsWithHead(job.headSha)).filter((n) => n !== job.number),
             labelEvents: () => github.labelEvents(job.number),
+            ciJobs: (workflow) => github.ciJobs(workflow, job.headSha),
+            annotations: (jobId) => github.annotations(jobId),
             tip: (branch) => github.tip(branch),
             fileAt: (path, ref) => github.fileAt(path, ref),
             standardRules: deps.standardRules,
@@ -192,6 +198,11 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
               return null;
             },
           });
+    if (result.waitingFor !== null) {
+      await settle(github, job, pr, result.outcome, null, deps);
+      deps.log({ event: "waiting", ...where(job), workflow: result.waitingFor });
+      return { waitingFor: result.waitingFor };
+    }
     const mode = gateSwitch === "observe" ? "observe" : result.mode;
     const audit = {
       headSha: job.headSha,

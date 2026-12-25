@@ -27,6 +27,10 @@ Act(step) ==
     [] step.act = "start" -> Start(W)
     [] step.act = "labels" -> Labels(W)
     [] step.act = "judge" -> Judge(W)
+    [] step.act = "ci" -> ReadCi(W)
+    [] step.act = "ci-ok" -> CiFinish(step.arg, "ok")
+    [] step.act = "ci-bad" -> CiFinish(step.arg, "bad")
+    [] step.act = "ci-rerun" -> CiRerun(step.arg)
     [] step.act = "judge-fails" -> JudgeFails(W)
     [] step.act = "finish" -> Finish(W)
     [] step.act = "recheck" -> Recheck(W)
@@ -34,12 +38,13 @@ Act(step) ==
     [] step.act = "crash" -> Crash(W)
     [] step.act = "quiet" -> Quiet /\ UNCHANGED vars
 
-Seen(check) == [head |-> check.head, base |-> check.base, result |-> check.result, judged |-> check.judged]
+Seen(check) == [head |-> check.head, base |-> check.base, result |-> check.result, judged |-> check.judged,
+                ci |-> check.ci]
 
 ConformanceInit ==
   /\ trace \in DOMAIN Traces
   /\ at = 0
-  /\ InitWith(Traces[trace].safe, Traces[trace].pr)
+  /\ InitWith(Traces[trace].safe, Traces[trace].pr, Traces[trace].usesCi)
 
 ConformanceNext ==
   \/ /\ at < Len(Traces[trace].steps)

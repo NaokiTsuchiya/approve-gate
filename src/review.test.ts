@@ -35,6 +35,7 @@ const pull = (overrides: Partial<PullRequestContext>): PullRequestContext => ({
   baseRef: "main",
   changedFiles: 1,
   sharedWith: [],
+  ci: [],
   files: [],
   ...overrides,
 });
@@ -119,6 +120,7 @@ const context: PullRequestContext = {
   baseRef: "main",
   changedFiles: 1,
   sharedWith: [],
+  ci: [],
   files: [{ filename: "a.ts", additions: 1, deletions: 0, patch: "+x" }],
 };
 const client = () => new Anthropic({ apiKey: "test", maxRetries: 0 });

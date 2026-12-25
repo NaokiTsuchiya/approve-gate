@@ -18,6 +18,8 @@ interface Model {
   maxChanges: number;
   maxFaults: number;
   weaken?: string;
+  ci?: boolean[];
+  bases?: number;
   invariants?: string[];
   violates?: string;
 }
@@ -46,6 +48,22 @@ const WEAKENED: Model[] = [
     violates: "PassingIsCurrent",
   },
   {
+    name: "CI を待つ間、前の承認を残す",
+    weaken: "approved-while-waiting",
+    ci: [true],
+    maxChanges: 2,
+    maxFaults: 0,
+    violates: "ApprovalIsCurrent",
+  },
+  {
+    name: "走り直した CI の結果で判定し直さない",
+    weaken: "trust-ci-rerun",
+    ci: [true],
+    maxChanges: 3,
+    maxFaults: 0,
+    violates: "PassingIsCurrent",
+  },
+  {
     name: "開き直した PR を判定し直さない",
     weaken: "trust-reopened",
     maxChanges: 3,
@@ -55,12 +73,10 @@ const WEAKENED: Model[] = [
 ];
 
 const UNLIMITED = 1_000_000;
-const FULL: Model = {
-  name: "実装どおり、回数の上限なし",
-  module: "Unbounded",
-  maxChanges: UNLIMITED,
-  maxFaults: UNLIMITED,
-};
+const FULL: Model[] = [
+  { name: "実装どおり、回数の上限なし", bases: 2, ci: [false] },
+  { name: "CI の結果を使う設定、回数の上限なし", bases: 1, ci: [true] },
+].map((model) => ({ ...model, module: "Unbounded", maxChanges: UNLIMITED, maxFaults: UNLIMITED }));
 
 const set = (values: readonly string[]) => `{${values.map((value) => JSON.stringify(value)).join(", ")}}`;
 
@@ -76,10 +92,11 @@ function config(model: Model): string {
     behavior,
     "CONSTANTS",
     `  Commits = ${set(conformance ? COMMITS : COMMITS.slice(0, 2))}`,
-    `  Bases = ${set(BASES)}`,
+    `  Bases = ${set(BASES.slice(0, model.bases))}`,
     `  Workers = ${set(model.workers ?? ["w1"])}`,
     `  MaxChanges = ${model.maxChanges}`,
     `  MaxFaults = ${model.maxFaults}`,
+    `  CiModes = {${(model.ci ?? [false]).map((ci) => String(ci).toUpperCase()).join(", ")}}`,
     `  Weaken = ${set(model.weaken ? [model.weaken] : [])}`,
     `INVARIANTS ${invariants.join(" ")}`,
     `CHECK_DEADLOCK ${conformance ? "TRUE" : "FALSE"}`,
@@ -141,10 +158,11 @@ const conformance: Model = {
   module: "Conformance",
   maxChanges: MAX_CHANGES,
   maxFaults: MAX_FAULTS,
+  ci: [true, false],
 };
 const results = [await check(conformance, 0, cores)];
 if (!process.argv.includes("--conformance")) {
   results.push(...(await Promise.all(WEAKENED.map((model, i) => check(model, i + 1, 1)))));
-  results.push(await check(FULL, WEAKENED.length + 1, cores));
+  for (const [i, model] of FULL.entries()) results.push(await check(model, WEAKENED.length + 1 + i, cores));
 }
 if (results.includes(false)) process.exitCode = 1;

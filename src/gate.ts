@@ -1,17 +1,28 @@
 import { createHash } from "node:crypto";
-import type { LabelEvent } from "./checks/checker.ts";
-import { runChecks } from "./checks/index.ts";
-import type { Prior } from "./delivery.ts";
+import type { CiJob, LabelEvent } from "./checks/checker.ts";
+import { type CiParams, reports } from "./checks/ci-result.ts";
+import { ciParams, runChecks } from "./checks/index.ts";
+import { type Prior, withWorkflows } from "./delivery.ts";
 import { isFork, type PullRequest } from "./github.ts";
 import type { PullRequestContext, ReviewResult } from "./review.ts";
 import { type Mode, mergeRules, parseRepoConfig, type Rule } from "./rules.ts";
-import { type ChangedFile, decide, type Finding, GATE_CONFIG_PATH, inheritedOutcome, type Outcome } from "./verdict.ts";
+import {
+  type ChangedFile,
+  decide,
+  type Finding,
+  GATE_CONFIG_PATH,
+  humanOutcome,
+  inheritedOutcome,
+  type Outcome,
+} from "./verdict.ts";
 import { applies } from "./when.ts";
 
 export interface GateDeps {
   files(): Promise<ChangedFile[]>;
   sharedWith(): Promise<number[]>;
   labelEvents(): Promise<LabelEvent[]>;
+  ciJobs(workflow: string): Promise<{ id: number; name: string; conclusion: string }[] | null>;
+  annotations(jobId: number): Promise<{ title: string; message: string }[]>;
   tip(branch: string): Promise<string>;
   fileAt(path: string, ref: string): Promise<string | null>;
   standardRules(set: string): Rule[] | null;
@@ -34,9 +45,29 @@ export interface GateResult {
   model: string | null;
   fingerprint: string | null;
   inheritedFrom: string | null;
+  waitingFor: string | null;
 }
 
 const ruleIds = (findings: Finding[]) => [...new Set(findings.map((f) => f.rule_id))];
+
+async function readCi(
+  workflows: string[],
+  needs: CiParams[],
+  deps: GateDeps,
+): Promise<{ ci: CiJob[] } | { waitingFor: string }> {
+  const ci: CiJob[] = [];
+  for (const workflow of workflows) {
+    const jobs = await deps.ciJobs(workflow);
+    if (!jobs) return { waitingFor: workflow };
+    for (const { id, name, conclusion } of jobs) {
+      const wanted = needs.filter((need) => need.workflow === workflow && reports(need, { name, conclusion }));
+      if (wanted.length === 0) continue;
+      const results = (await deps.annotations(id)).filter(({ title }) => wanted.some((need) => need.title === title));
+      ci.push({ workflow, name, conclusion, results });
+    }
+  }
+  return { ci };
+}
 
 export async function runGate(repository: string, pr: PullRequest, deps: GateDeps): Promise<GateResult> {
   if (pr.draft) {
@@ -53,6 +84,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       model: null,
       fingerprint: null,
       inheritedFrom: null,
+      waitingFor: null,
       outcome: {
         verdict: "needs_human",
         conclusion: "action_required",
@@ -89,14 +121,16 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     files: await deps.files(),
     changedFiles: pr.changed_files,
     sharedWith: await deps.sharedWith(),
+    ci: [],
   };
 
   const rules = ruleSet.rules.filter((rule) => applies(rule.when, context));
   const skipped = ruleSet.rules.filter((rule) => !rules.includes(rule)).map((rule) => rule.id);
-  const fingerprint = createHash("sha256")
-    .update(JSON.stringify({ context, rules, ruleWarnings, mode: config.mode, reviewer: deps.reviewer }))
-    .digest("hex")
-    .slice(0, 32);
+  const fingerprintOf = () =>
+    createHash("sha256")
+      .update(JSON.stringify({ context, rules, ruleWarnings, mode: config.mode, reviewer: deps.reviewer }))
+      .digest("hex")
+      .slice(0, 32);
   if (rules.length === 0) {
     return {
       costUsd: 0,
@@ -109,8 +143,9 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       reviewed: [],
       skipped,
       model: null,
-      fingerprint,
+      fingerprint: fingerprintOf(),
       inheritedFrom: null,
+      waitingFor: null,
       outcome: decide({
         rules,
         findings: [],
@@ -122,10 +157,46 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
   }
   const severityOf = new Map(rules.map((rule) => [rule.id, rule.severity]));
 
-  const checked = runChecks(rules, context);
-  const decisive = checked.some((f) => severityOf.get(f.rule_id) !== "warning");
+  const isDecisive = (findings: Finding[]) => findings.some((f) => severityOf.get(f.rule_id) !== "warning");
+  const ciRules = rules.filter((rule) => ciParams(rule));
+  const checked = runChecks(
+    rules.filter((rule) => !ciRules.includes(rule)),
+    context,
+  );
+  const seenRules = rules.filter((rule) => rule.check && !ciRules.includes(rule));
+  const workflows: string[] = [];
+  if (!isDecisive(checked)) {
+    if (!context.fork) {
+      const needs = rules.flatMap((rule) => ciParams(rule) ?? []);
+      workflows.push(...new Set(needs.map((need) => need.workflow)));
+      const read = await readCi(workflows, needs, deps);
+      if ("waitingFor" in read) {
+        return {
+          costUsd: 0,
+          mode: config.mode,
+          rules: [],
+          cleared: [],
+          judged: false,
+          configSha,
+          checked: [],
+          reviewed: [],
+          skipped,
+          model: null,
+          fingerprint: null,
+          inheritedFrom: null,
+          waitingFor: read.waitingFor,
+          outcome: { ...humanOutcome(`${read.waitingFor} の完了を待っている。`), title: "CI の完了待ち" },
+        };
+      }
+      context.ci = read.ci;
+    }
+    checked.push(...runChecks(ciRules, context));
+    seenRules.push(...ciRules);
+  }
+  const fingerprint = withWorkflows(fingerprintOf(), workflows);
+  const decisive = isDecisive(checked);
   const modelRules = rules.filter((rule) => !rule.check);
-  const checkedIds = rules.filter((rule) => rule.check).map((rule) => rule.id);
+  const checkedIds = seenRules.map((rule) => rule.id);
 
   if (decisive || modelRules.length === 0) {
     const summary = decisive
@@ -144,6 +215,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       model: null,
       fingerprint,
       inheritedFrom: null,
+      waitingFor: null,
       outcome: decide({ rules, findings: checked, summary, humanReason: null, ruleWarnings }),
     };
   }
@@ -163,6 +235,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       model: null,
       fingerprint,
       inheritedFrom: prior.from,
+      waitingFor: null,
       outcome: inheritedOutcome(prior, prior.from),
     };
   }
@@ -189,6 +262,7 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     model: result.model,
     fingerprint,
     inheritedFrom: null,
+    waitingFor: null,
     outcome,
   };
 }

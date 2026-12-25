@@ -449,3 +449,43 @@ test("dismissApprovals with nothing to dismiss reads one page and dismisses noth
     assert.deepEqual(await new GitHub("tok", "o", "r").dismissApprovals(3, "<!-- m -->", "x"), []);
     assert.equal(fake.requests.length, 1);
   }));
+
+test("ciJobs reads the jobs of the latest finished pull_request run of the workflow", () =>
+  withFakes(async ({ github: fake }) => {
+    const github = new GitHub("tok", "o", "r");
+    const run = { path: "ci.yml", head_sha: "head", event: "pull_request", status: "completed" };
+    const plan = { id: 31, name: "plan", conclusion: "success" };
+    assert.equal(await github.ciJobs("ci.yml", "head"), null);
+    fake.setWorkflowRun("o", "r", { ...run, id: 5, path: "other.yml", jobs: [plan] });
+    fake.setWorkflowRun("o", "r", { ...run, id: 6, event: "push", jobs: [plan] });
+    fake.setWorkflowRun("o", "r", { ...run, id: 7, head_sha: "old", jobs: [plan] });
+    assert.equal(await github.ciJobs("ci.yml", "head"), null);
+    fake.setWorkflowRun("o", "r", { ...run, id: 2, jobs: [plan] });
+    assert.deepEqual(await github.ciJobs("ci.yml", "head"), [plan]);
+    fake.setWorkflowRun("o", "r", { ...run, id: 1, jobs: [] });
+    assert.deepEqual(await github.ciJobs("ci.yml", "head"), [plan]);
+    fake.setWorkflowRun("o", "r", { ...run, id: 3, status: "in_progress", jobs: [] });
+    assert.equal(await github.ciJobs("ci.yml", "head"), null);
+    fake.setWorkflowRun("o", "r", { ...run, id: 3, jobs: [plan, { id: 32, name: "again", conclusion: null }] });
+    assert.equal(await github.ciJobs("ci.yml", "head"), null);
+  }));
+
+test("ciJobs and annotations page until a short page", () =>
+  withFakes(async ({ github: fake }) => {
+    const github = new GitHub("tok", "o", "r");
+    const jobs = Array.from({ length: 101 }, (_, id) => ({ id, name: `j${id}`, conclusion: "success" }));
+    const run = { id: 1, path: "ci.yml", head_sha: "head", event: "pull_request", status: "completed", jobs };
+    fake.setWorkflowRun("o", "r", run);
+    assert.deepEqual(await github.ciJobs("ci.yml", "head"), jobs);
+    for (let i = 0; i < 100; i++) fake.addJobAnnotation(9, { title: "t", message: `m${i}` });
+    fake.addJobAnnotation(9, { title: null, message: "last" });
+    const annotations = await github.annotations(9);
+    assert.equal(annotations.length, 101);
+    assert.deepEqual(
+      [annotations[0], annotations[100]],
+      [
+        { title: "t", message: "m0" },
+        { title: "null", message: "last" },
+      ],
+    );
+  }));

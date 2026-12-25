@@ -69,6 +69,7 @@ function hits(id: string, files: ChangedFile[], extra: Partial<CheckContext> = {
     files,
     changedFiles: files.length,
     sharedWith: [],
+    ci: [],
     ...extra,
   }).map((finding) => [finding.path, finding.line]);
 }

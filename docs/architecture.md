@@ -15,14 +15,16 @@ flowchart TD
     L -.->|構造化ログ| CW["CloudWatch Logs"]
   end
   L -->|差分・base の設定を読む| GH["GitHub API"]
+  GA["CI（GitHub Actions）"] -->|終わると webhook<br/>結果を使うルールがあるとき| EB
   L -->|機械のチェックで決まらないときだけ| C["Claude API"]
   L -->|check run とコメントを書く| GH
 ```
 
-1. PR が開かれる、push される、draft に戻される、base ブランチが付け替えられる、`approve-gate` で始まるラベルが付け外しされる、または approve-gate の check run が Re-run されると、GitHub App の webhook が EventBridge に届く
+1. PR が開かれる、push される、draft に戻される、base ブランチが付け替えられる、`approve-gate` で始まるラベルが付け外しされる、approve-gate の check run が Re-run される、または CI の workflow が終わると、GitHub App の webhook が EventBridge に届く
 2. EventBridge が webhook の署名を検証し、subscriber で SQS に流す
 3. Lambda が SQS から受け取り、次の場合は判定しない
    - PR が閉じている
+   - CI の完了で、それを待っている check run も、その CI の結果を使った判定もない
    - そのコミットがもう PR の最新でない（後から新しい push のイベントが来る）
    - そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えている（PR を開いた配信の再送など）。push・開き直し・Re-run・ラベル・draft への切り替え・base の付け替えのときはやり直す
 4. check run を「実行中」で作る。前の試行が実行中のまま残した check run があれば、それを引き継ぐ
@@ -30,7 +32,7 @@ flowchart TD
 6. base ブランチの先端のコミットを引き、設定 `.github/approve-gate.yml` を**そのコミット**から読んで、標準ルールと合成する。PR の `base.sha` は base ブランチが進んでも追随しないので使わない
 7. draft なら、判定せずに `action_required` で終える。`when` の条件に合わないルールは、ここで外す
 8. `check` 付きのルールを、`src/checks/` のチェッカーで確かめる（差分が読めるか、差分の大きさ、gate の設定や CI の定義の変更、形の決まった秘密値、見えない文字、バイナリやサブモジュール、ラベル、作者や fork、head のコミットをほかの PR と共有していないかなど）
-9. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する。push では push 後と push 前のコミット、開き直しでは同じコミットに、同じ入力（指紋）の判定があれば、Claude を呼ばずにその判定を引き継ぐ。残りのルール（`check` なし）と差分を Claude に渡し、ルールの 1 つずつについて、反しているかどうかと、反している箇所を返させる
+9. ここで `human` のルールに当てはまれば、Claude を呼ばずに判定する。CI の結果を使うルール（`ci-result`）があれば、CI の結果を読む。CI が終わっていなければ、gate の approve を取り下げ、check run を実行中のままにして終える（CI が終わった webhook で 3 からやり直す）。終わっていれば、その結果もチェッカーで確かめる。push では push 後と push 前のコミット、開き直しでは同じコミットに、同じ入力（指紋）の判定があれば、Claude を呼ばずにその判定を引き継ぐ。残りのルール（`check` なし）と差分を Claude に渡し、ルールの 1 つずつについて、反しているかどうかと、反している箇所を返させる
 10. 両方の結果をまとめて判定する。observe モード（リポジトリの `mode`、または kill switch の `observe_all`）なら結論を `neutral` に変える
 11. check run に書いて閉じる
 12. PR を読み直す。判定の間に head が進んだ、base が付け替えられた、PR が閉じられた、のどれかなら、PR にはこれ以上触らない
@@ -46,7 +48,7 @@ flowchart TD
 1. いつでも、check が通っているコミットは、そのコミット自身の差分を読んで承認と判定したもの
 2. webhook を処理し終えたとき、check が通っているのは、今の head・base・ラベルで承認してよい PR だけ
 3. webhook を処理し終えたとき、gate の approve が残っているのも、今の head・base・ラベルで承認してよい PR だけ
-4. webhook を処理し終えたとき、head の check は Pending のまま残らない
+4. webhook を処理し終えたとき、head の check が Pending のまま残るのは、走っている CI を待っているときだけ
 
 対象は enforce モードで、同じ head を共有する PR がほかにない場合。2 と 3 は、webhook が届いてから判定が終わるまでの間は守れない。承認済みの PR にラベルを付けたり base を付け替えたりしても、判定し直すまでは前の合格が残り、その間はマージできる。
 
@@ -74,6 +76,7 @@ check run は PR ではなくコミットに付き、required check はそのコ
 | 状況 | 扱い |
 |---|---|
 | draft のときの check run がある | 判定済みとみなさない。Ready for review で判定する。それまで required check を通さないように、`neutral` ではなく `action_required` で閉じておく |
+| CI の完了を待っている check run がある | 判定済みとみなさない。CI が終わった webhook で引き継いで閉じる |
 | 実行中のまま残った check run がある（Lambda のタイムアウトなど） | 判定済みとみなさない。SQS の再送で引き継いで閉じる |
 | base ブランチを付け替えた、PR を開き直した、前に判定したコミットへ force-push で戻った | 同じコミットを判定し直す。入力が同じなら、Claude を呼ばずに前の判定を引き継ぐ |
 | 判定の間に push されて、差分の API が別のコミットの差分を返した | 判定に使わず、人に委ねる。差分の API はコミットを指定できないので、ファイルごとの `contents_url` の `ref` で確かめる |
@@ -123,7 +126,8 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 | `event` | 内容 |
 |---|---|
 | `verdict` | 判定 1 件。`repository`・`number`・`headSha`・`rerun`・`switch`・`mode`・`verdict`・`conclusion`・`rules`（当たったルールの id）・`cleared`（Claude が確かめて、反していないと返したルールの id）・`configSha`（設定を読んだ base ブランチのコミット）・`inheritedFrom`（判定を引き継いだ元のコミット。引き継いでいなければ null。引き継いだときは `rules` と `cleared` が空になる）・`model`（応答したモデル。Claude を呼んでいなければ null）・`effort`・`version`（gate のバージョン）・`author`・`authorType`・`fork`・`costUsd`・`durationMs` |
-| `skipped` | 判定しなかった理由（`closed`・`superseded`・`already-reviewed`） |
+| `skipped` | 判定しなかった理由（`closed`・`superseded`・`already-reviewed`・`ci-unused`） |
+| `waiting` | CI の完了を待つので、check run を実行中のまま残した。`workflow` は待っている workflow |
 | `stale` | 判定の間に PR が変わったので、approve・dismiss・コメントをしなかった。`reason` は `head`・`base`・`closed` |
 | `retry` | 一時的な失敗なので SQS の再試行に回した。`receiveCount` はその配信の受信回数 |
 | `deferred` | 締め切りまでの時間が足りないので、処理せずに SQS に返したレコード |

@@ -8,6 +8,13 @@ export interface LabelEvent {
   actorType: string | null;
 }
 
+export interface CiJob {
+  workflow: string;
+  name: string;
+  conclusion: string;
+  results: { title: string; message: string }[];
+}
+
 export interface CheckContext {
   title: string;
   body: string;
@@ -21,6 +28,7 @@ export interface CheckContext {
   files: ChangedFile[];
   changedFiles: number;
   sharedWith: number[];
+  ci: CiJob[];
 }
 
 export interface CheckHit {

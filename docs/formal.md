@@ -9,7 +9,9 @@ webhook の配信を受けてから check run と approve を書くまでを TLA
 | `PassingWasJudged` | いつでも | draft でない open な PR で check が通っているなら、そのコミット自身の差分を読んで、承認してよいと判定している |
 | `PassingIsCurrent` | 配信を処理し終えたとき | check が通っているのは、今の head・base・ラベルで承認してよいときだけ |
 | `ApprovalIsCurrent` | 配信を処理し終えたとき | gate の approve が残っているのは、今の head・base・ラベルで承認してよいときだけ |
-| `NeverStuck` | 配信を処理し終えたとき | head の check run は閉じている（Pending のまま止まらない） |
+| `NeverStuck` | 配信を処理し終えたとき | head の check run は閉じているか、走っている CI を待っている |
+
+CI の結果を使う設定（`ci-result` のルール）では、`PassingWasJudged` に「CI の結果を読んでいる」を足す。「承認してよい」には、CI の結果が人に委ねるものでないことを含める。CI が走り直している間は、前の結果での判定を今の判定とみなす。
 
 「配信を処理し終えたとき」の 3 つは、webhook が届いて判定が終わるまでの間は保証しない。たとえば、承認したあとで `approve-gate/human` のラベルを付けても、判定し直すまでは前の結果が残る。
 
@@ -34,6 +36,9 @@ stateDiagram-v2
   start --> finish: check run を作る（draft）
   labels --> judge: ラベルの履歴を読む
   judge --> finish: 差分を読んで判定する
+  judge --> ci: CI の結果が要る
+  ci --> finish: CI の結果を読む
+  ci --> recheck: CI が終わっていない
   finish --> recheck: check run を閉じる
   recheck --> idle: 変わった
   recheck --> settle: 変わっていない
@@ -56,6 +61,7 @@ stateDiagram-v2
   [*] --> none
   none --> running: 判定を始める
   running --> running: 途中で落ち、再送で引き継ぐ
+  running --> running: CI を待ち、終わったら引き継ぐ
   running --> success: 承認してよい
   running --> human: 承認できない・エラー
   running --> draft: PR が draft
@@ -64,7 +70,7 @@ stateDiagram-v2
   draft --> running: Ready for review など
 ```
 
-判定し直すのは、push（前のコミットへ戻る force-push を含む）・開き直し・ラベル・base の付け替え・draft への切り替え・Re-run のとき。閉じた check run は書き換えず、新しく作る。required check は最新の check run で決まるので、図は最新のものの状態を示す。
+判定し直すのは、push（前のコミットへ戻る force-push を含む）・開き直し・ラベル・base の付け替え・draft への切り替え・Re-run のときと、待っていた CI や判定に使った CI が終わったとき。閉じた check run は書き換えず、新しく作る。required check は最新の check run で決まるので、図は最新のものの状態を示す。
 
 ## 調べ方
 
@@ -72,7 +78,7 @@ stateDiagram-v2
 
 1. **実装との照合:** 本物の `src/worker.ts` を、GitHub への呼び出しごとに止めながら動かす。その間に push や失敗を乱数で割り込ませて、500 本の動きを記録する（`formal/traces.ts`。シードは固定）。どの記録も仕様で起こりうる動きであることを TLC で確かめる（`formal/Conformance.tla`）。コードだけ、または仕様だけを変えると、ここで落ちる
 2. **守りを外したとき:** 仕様から守りを 1 つずつ外し、不変条件の反例が出ることを確かめる。不変条件が何も調べていない状態になっていないことの確認と、それぞれの守りがなぜ要るかの記録を兼ねる
-3. **不変条件の検査:** 実装どおりの仕様で、PR への変更と失敗が何回起きても不変条件が成り立つことを確かめる（コミット 2 つ・base 2 つ。`formal/Unbounded.tla`）
+3. **不変条件の検査:** 実装どおりの仕様で、PR への変更と失敗が何回起きても不変条件が成り立つことを確かめる（`formal/Unbounded.tla`。CI の結果を使わない設定ではコミット 2 つ・base 2 つ、使う設定ではコミット 2 つ・base 1 つ）
 
 3 で回数に上限を置かずに済むのは、この先の動きと不変条件に関わらない違いを捨てて、状態をまとめるから。たとえば、gate はコミットの最新の check run しか見ないので、それより古い check run が何件あっても同じ状態とみなす。何をまとめるかは `Same` に書く。gate が読む値を増やしたときは `Same` にも足す。足さないと、違う状態を同じとみなして反例を見逃す
 
@@ -82,6 +88,8 @@ stateDiagram-v2
 | 差分がどのコミットのものかを確かめる | 判定の途中で push すると、別のコミットの差分で合格した check が、読んでいないコミットに付く |
 | draft を `neutral` で閉じない | Ready for review にした直後、判定していないのに required check が通る |
 | push のたびに判定し直す | 承認済みのコミットから push し、`approve-gate/human` が付いたあとで元のコミットに force-push で戻すと、前の合格がそのまま使われる |
+| CI を待つ間は承認を取り下げる | 承認済みの PR に push すると、新しいコミットの CI を待つ間、前の approve が残る |
+| CI が走り直したら判定し直す | 走り直した CI の結果が変わっても、前の結果での合格が残る |
 | 開き直した PR を判定し直す | 閉じている間に `approve-gate/human` が付いても、開き直すと前の合格がそのまま使われる |
 
 落ちたときは、TLC が反例を 1 手ずつ出す。照合で `Deadlock reached` と出たら、最後の状態の `trace` と `at` が、`formal/.cache/Traces.tla` の何本目の記録の何手目で食い違ったかを示す。
@@ -92,6 +100,7 @@ stateDiagram-v2
 
 - 同じ PR の配信は直列に処理する。コードではなく、SQS の設定で守る（[README](../README.md) のデプロイの設定）
 - 失敗した配信は、いつか処理される（DLQ に行かない）
+- CI の結果を使う設定では、対象のコミットの CI がいつか終わり、終わったときに PR の番号が入った webhook が届く
 - approve の付与・dismiss と、その前の PR の読み直しは失敗しない。失敗したときは再試行しないので、`ApprovalIsCurrent` は破れうる。check run は先に閉じているので、ほかの不変条件は崩れない
 - 削除だけの差分では、差分がどのコミットのものかを確かめられない（GitHub が削除したファイルに base 側のコミットを返すため）
 

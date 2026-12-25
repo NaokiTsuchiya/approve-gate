@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { LabelEvent } from "./checks/checker.ts";
+import type { CiJob, LabelEvent } from "./checks/checker.ts";
 import type { Prior } from "./delivery.ts";
 import { type GateDeps, runGate } from "./gate.ts";
 import type { PullRequest } from "./github.ts";
@@ -75,6 +75,7 @@ interface Options {
   labelEvents?: LabelEvent[];
   reviewer?: string;
   prior?: Prior & { from: string };
+  ci?: Record<string, Omit<CiJob, "workflow">[]>;
 }
 
 function setup(options: Options = {}) {
@@ -83,6 +84,8 @@ function setup(options: Options = {}) {
     configRef: "",
     tipOf: "",
     fingerprints: [] as string[],
+    ci: [] as string[],
+    annotations: [] as number[],
     reviewedRules: [] as string[],
     body: "",
     context: null as PullRequestContext | null,
@@ -104,6 +107,14 @@ function setup(options: Options = {}) {
     files: async () => options.changed ?? [{ filename: "a.ts", additions: 1, deletions: 1, patch: "+x" }],
     sharedWith: async () => options.sharedWith ?? [],
     labelEvents: async () => options.labelEvents ?? [],
+    ciJobs: async (workflow) => {
+      calls.ci.push(workflow);
+      return options.ci?.[workflow]?.map(({ results: _, ...ciJob }, id) => ({ id, ...ciJob })) ?? null;
+    },
+    annotations: async (id) => {
+      calls.annotations.push(id);
+      return Object.values(options.ci ?? {}).flat()[id]?.results ?? [];
+    },
     reviewer: options.reviewer ?? "claude-test medium v1",
     inherit: async (fingerprint) => {
       calls.fingerprints.push(fingerprint);
@@ -157,6 +168,7 @@ test("draft PRs are not reviewed", async () => {
     model: null,
     fingerprint: null,
     inheritedFrom: null,
+    waitingFor: null,
     outcome: {
       verdict: "needs_human",
       conclusion: "action_required",
@@ -324,6 +336,7 @@ test("a verdict judged on the same fingerprint is carried over instead of callin
     model: null,
     fingerprint: judged.fingerprint,
     inheritedFrom: "old",
+    waitingFor: null,
     outcome: {
       verdict: "needs_human",
       conclusion: "action_required",
@@ -416,6 +429,7 @@ test("a PR with no rule at all goes to a human", async () => {
     model: null,
     fingerprint: result.fingerprint,
     inheritedFrom: null,
+    waitingFor: null,
     outcome: {
       verdict: "needs_human",
       conclusion: "action_required",
@@ -477,6 +491,7 @@ test("the author, branch, labels, fork and file count reach the checks and the m
     baseRef: "main",
     changedFiles: 1,
     sharedWith: [],
+    ci: [],
   });
 
   const forked = setup({ pr: { head: { sha: "head", ref: "f", repo: { full_name: "other/r" } } } });
@@ -556,4 +571,105 @@ test("the result lists each rule that was hit once, from checks and the model", 
   const decided = await runGate("o/r", checksOnly.pr, checksOnly.deps);
   assert.deepEqual(decided.rules, ["complete-diff", "diff-size"]);
   assert.deepEqual(decided.cleared, []);
+});
+
+const PLAN = '{"version":1,"hasChanges":false,"risk":"LOW","reasons":[]}';
+const ciRule = (id: string, workflow: string, title = "plan", severity = "human") =>
+  `  - { id: ${id}, severity: ${severity}, check: ci-result, with: { workflow: ${workflow}, jobs: ["plan-*"], title: ${title} } }`;
+const ciConfig = (...rules: string[]) => ["rules:", ...rules].join("\n");
+const planJob = (results = [{ title: "plan", message: PLAN }]) => ({
+  name: "plan-aws",
+  conclusion: "success",
+  results,
+});
+
+test("a rule on the CI waits for the workflow before calling the model", async () => {
+  const { pr, deps, calls } = setup({ config: ciConfig(ciRule("plan", "ci.yml")) });
+  const result = await runGate("o/r", pr, deps);
+  assert.deepEqual(result, {
+    costUsd: 0,
+    mode: "enforce",
+    rules: [],
+    cleared: [],
+    judged: false,
+    configSha: result.configSha,
+    checked: [],
+    reviewed: [],
+    skipped: [],
+    model: null,
+    fingerprint: null,
+    inheritedFrom: null,
+    waitingFor: "ci.yml",
+    outcome: {
+      verdict: "needs_human",
+      conclusion: "action_required",
+      title: "CI の完了待ち",
+      summary: "ci.yml の完了を待っている。",
+      annotations: [],
+    },
+  });
+  assert.equal(calls.review, 0);
+});
+
+test("the CI is not read when another check already hands over, or for a fork", async () => {
+  const config = ciConfig(ciRule("plan", "ci.yml"));
+  const decided = setup({ config, sharedWith: [7] });
+  const result = await runGate("o/r", decided.pr, decided.deps);
+  assert.deepEqual([result.waitingFor, result.rules, decided.calls.ci], [null, ["shared-head"], []]);
+  assert.ok(!result.checked.includes("plan"));
+
+  const fork = setup({ config, pr: { head: { sha: "head", ref: "f", repo: { full_name: "x/r" } } } });
+  const forked = await runGate("o/r", fork.pr, fork.deps);
+  assert.deepEqual([forked.waitingFor, forked.rules, fork.calls.ci], [null, ["plan"], []]);
+});
+
+test("a warning from another check does not stop the CI from being read", async () => {
+  const { pr, deps } = setup({
+    config: ciConfig(ciRule("plan", "ci.yml")),
+    changed: [{ filename: "a.ts", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+TODO" }],
+  });
+  assert.equal((await runGate("o/r", pr, deps)).waitingFor, "ci.yml");
+});
+
+test("the results of the CI decide together with the model", async () => {
+  const config = ciConfig(ciRule("plan", "ci.yml"), ciRule("again", "ci.yml", "cost"), ciRule("e2e", "e2e.yml"));
+  const cost = { title: "cost", message: PLAN };
+  const noise = { title: "noise", message: "x" };
+  const lint = { name: "lint", conclusion: "success", results: [noise] };
+  const ci = {
+    "ci.yml": [planJob([{ title: "plan", message: PLAN }, cost, noise]), lint],
+    "e2e.yml": [planJob([{ title: "plan", message: PLAN }, cost])],
+  };
+  const { pr, deps, calls } = setup({ config, ci });
+  const result = await runGate("o/r", pr, deps);
+  assert.equal(result.outcome.verdict, "approve");
+  assert.equal(calls.review, 1);
+  assert.deepEqual(calls.ci, ["ci.yml", "e2e.yml"]);
+  assert.deepEqual(result.checked.slice(-3), ["plan", "again", "e2e"]);
+  assert.match(result.fingerprint ?? "", /^[0-9a-f]{32}(\.[0-9a-f]{8}){2}$/);
+  const results = [{ title: "plan", message: PLAN }, cost];
+  assert.deepEqual(calls.context?.ci, [
+    { workflow: "ci.yml", name: "plan-aws", conclusion: "success", results },
+    { workflow: "e2e.yml", name: "plan-aws", conclusion: "success", results: results.slice(0, 1) },
+  ]);
+});
+
+test("a change reported by the CI hands over without the model, and changes the fingerprint", async () => {
+  const config = ciConfig(ciRule("plan", "ci.yml"));
+  const run = async (message: string) => {
+    const { pr, deps, calls } = setup({ config, ci: { "ci.yml": [planJob([{ title: "plan", message }])] } });
+    return { ...(await runGate("o/r", pr, deps)), reviews: calls.review };
+  };
+  const changed = await run(PLAN.replace("false", "true"));
+  assert.deepEqual([changed.outcome.verdict, changed.rules, changed.reviews], ["needs_human", ["plan"], 0]);
+  assert.notEqual(changed.fingerprint, (await run(PLAN)).fingerprint);
+});
+
+test("only the jobs a rule asks for have their annotations read", async () => {
+  const config = ciConfig(ciRule("plan", "ci.yml"));
+  const lint = { name: "lint", conclusion: "success", results: [] };
+  const skippedJob = { name: "plan-gcp", conclusion: "skipped", results: [] };
+  const { pr, deps, calls } = setup({ config, ci: { "ci.yml": [lint, skippedJob, planJob()] } });
+  await runGate("o/r", pr, deps);
+  assert.deepEqual(calls.annotations, [2]);
 });

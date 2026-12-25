@@ -23,6 +23,7 @@ const emptyContext = {
   labelEvents: [],
   baseRef: "main",
   sharedWith: [],
+  ci: [],
 } satisfies Omit<CheckContext, "files" | "changedFiles">;
 
 const file: fc.Arbitrary<ChangedFile> = fc.record(
