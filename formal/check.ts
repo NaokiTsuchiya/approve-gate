@@ -64,6 +64,15 @@ const WEAKENED: Model[] = [
     violates: "PassingIsCurrent",
   },
   {
+    name: "CI の完了で始めた判定に印を残さない",
+    weaken: "unmarked-ci-verdict",
+    ci: [true],
+    bases: 1,
+    maxChanges: 3,
+    maxFaults: 2,
+    violates: "ApprovalIsCurrent",
+  },
+  {
     name: "開き直した PR を判定し直さない",
     weaken: "trust-reopened",
     maxChanges: 3,

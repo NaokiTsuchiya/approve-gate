@@ -16,7 +16,7 @@ CONSTANTS
   Weaken       \* 外す守り。空なら実装どおり
 
 Weakenings == {"unpinned-files", "draft-neutral", "trust-returned-head", "trust-reopened",
-               "approved-while-waiting", "trust-ci-rerun"}
+               "approved-while-waiting", "trust-ci-rerun", "unmarked-ci-verdict"}
 
 ASSUME Weaken \subseteq Weakenings
 
@@ -211,11 +211,16 @@ JudgeFails(w) ==
   /\ UNCHANGED <<safe, usesCi, ci, pr, checks, approvals, queue, changes>>
 
 Finish(w) ==
-  LET job == jobs[w] IN
+  LET job == jobs[w]
+      \* CI の完了で始めた判定は、承認しないとき、CI の結果を使わなくても印を残す。
+      \* approve を取り下げる前に落ちても、配信のやり直しで判定し直せる
+      marked == /\ job.d.event = "ci" /\ job.verdict.judged /\ job.verdict.result # "success"
+                /\ "unmarked-ci-verdict" \notin Weaken
+  IN
   /\ job.pc = "finish"
   /\ checks' = [checks EXCEPT ![job.id] =
        [@ EXCEPT !.result = job.verdict.result, !.judged = job.verdict.judged,
-                !.read = job.verdict.read, !.ci = job.verdict.ci]]
+                !.read = job.verdict.read, !.ci = job.verdict.ci \/ marked]]
   /\ Goto(w, [job EXCEPT !.pc = "recheck"])
   /\ UNCHANGED <<safe, usesCi, ci, pr, approvals, queue, changes, faults>>
 

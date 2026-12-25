@@ -497,6 +497,7 @@ test("the author, branch, labels, fork and file count reach the checks and the m
   const forked = setup({ pr: { head: { sha: "head", ref: "f", repo: { full_name: "other/r" } } } });
   await runGate("o/r", forked.pr, forked.deps);
   assert.equal(forked.calls.context?.fork, true);
+  assert.deepEqual(forked.calls.context?.ci, []);
   const deleted = setup({ pr: { head: { sha: "head", ref: "f", repo: null } } });
   await runGate("o/r", deleted.pr, deleted.deps);
   assert.equal(deleted.calls.context?.fork, true);

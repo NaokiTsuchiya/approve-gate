@@ -11,6 +11,7 @@ import {
   resumableCheck,
   type Skip,
   skipReason,
+  withTrigger,
 } from "./delivery.ts";
 import { TransientError } from "./errors.ts";
 import { type GateDeps, type GateResult, runGate } from "./gate.ts";
@@ -217,7 +218,9 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
       version: deps.version,
     };
     const outcome = withAudit(mode === "observe" ? observed(result.outcome) : result.outcome, audit);
-    await github.finishCheck(checkId, outcome, result.judged ? judgedId(pr, result.fingerprint) : null);
+    const { fingerprint } = result;
+    const marked = outcome.conclusion === "success" ? fingerprint : withTrigger(fingerprint, job.workflow);
+    await github.finishCheck(checkId, outcome, result.judged ? judgedId(pr, marked) : null);
     const settled = await settle(github, job, pr, outcome, auditLines(audit), deps);
     if (settled && result.judged) await comment(github, job, outcome, deps);
     deps.log({
@@ -250,7 +253,7 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
     }
     deps.log({ event: "error", ...where(job), error: message });
     const outcome = humanOutcome(`gate がエラーで止まった: ${message}\n\nやり直すときは check run の Re-run を使う。`);
-    await github.finishCheck(checkId, outcome, ids.judged);
+    await github.finishCheck(checkId, outcome, judgedId(pr, withTrigger(null, job.workflow)));
     if (await settle(github, job, pr, outcome, null, deps)) await comment(github, job, outcome, deps);
     return { error: message };
   }

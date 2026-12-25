@@ -12,6 +12,7 @@ import {
   movedSince,
   resumableCheck,
   skipReason,
+  withTrigger,
   withWorkflows,
 } from "./delivery.ts";
 
@@ -383,6 +384,16 @@ test("the end of a pull_request workflow is a job for its PR", () => {
   assert.equal(finishedCi({}, "requested"), null);
   assert.equal(finishedCi({ event: "push" }), null);
   assert.equal(finishedCi({ pull_requests: [] }), null);
+});
+
+test("a verdict started by the end of a workflow is marked with it once", () => {
+  const used = withWorkflows("f", ["ci.yml"]);
+  assert.equal(withTrigger("f", undefined), "f");
+  assert.equal(withTrigger(null, undefined), null);
+  assert.equal(withTrigger("f", "ci.yml"), used);
+  assert.equal(withTrigger(null, "ci.yml"), withWorkflows("", ["ci.yml"]));
+  assert.equal(withTrigger(used, "ci.yml"), used);
+  assert.equal(withTrigger(used, "other.yml"), withWorkflows("f", ["ci.yml", "other.yml"]));
 });
 
 test("the end of a workflow matters only to a waiting check or a verdict that used that workflow", () => {

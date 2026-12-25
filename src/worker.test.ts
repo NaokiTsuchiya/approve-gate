@@ -877,6 +877,21 @@ test("the end of the CI picks up the waiting check and judges with what the jobs
   assert.deepEqual(ciAsked, [".github/workflows/ci.yml head", "job 31"]);
 });
 
+test("a verdict started by the end of a CI can be redone by the same delivery unless it approved", async () => {
+  const waiting = { id: 9, status: "in_progress", external_id: "started:1:main" };
+  const redone = async (options: FakeOptions) => {
+    const first = setup({ ...options, checks: [waiting] });
+    await processJob(ciJob, first.deps);
+    const checks = [{ id: 9, status: "completed", external_id: first.finishedAs[0]?.externalId ?? null }];
+    const second = setup({ ...options, checks });
+    await processJob(ciJob, second.deps);
+    return second.events;
+  };
+  assert.deepEqual(await redone({ review: async () => fail("down") }), ["start", "finish", "dismiss"]);
+  assert.deepEqual(await redone({ gateSwitch: async () => "off" }), ["start", "finish", "dismiss"]);
+  assert.deepEqual(await redone({}), []);
+});
+
 test("the end of a CI the verdict did not use is skipped", async () => {
   const { deps, events } = setup({ checks: [judged] });
   assert.deepEqual(await processJob(ciJob, deps), { skipped: "ci-unused" });
