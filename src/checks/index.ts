@@ -4,6 +4,7 @@ import { addedPattern } from "./added-pattern.ts";
 import { author } from "./author.ts";
 import { changedPaths } from "./changed-paths.ts";
 import type { CheckContext, Checker } from "./checker.ts";
+import { type CiParams, ciResult } from "./ci-result.ts";
 import { completeDiff } from "./complete-diff.ts";
 import { labels } from "./labels.ts";
 import { maxChangedLines } from "./max-changed-lines.ts";
@@ -22,6 +23,7 @@ const CHECKERS: Checker<any>[] = [
   author,
   sharedHead,
   unreadableChange,
+  ciResult,
 ];
 
 const byName = new Map(CHECKERS.map((checker) => [checker.name, checker]));
@@ -40,6 +42,10 @@ export function parseCheck(name: unknown, params: unknown): { name: string; para
     throw new Error(`check: ${name} の with が不正（${issues.join("; ")}）`);
   }
   return { name, params: parsed.data };
+}
+
+export function ciParams(rule: Rule): CiParams | null {
+  return rule.check?.name === ciResult.name ? (rule.check.params as CiParams) : null;
 }
 
 export function runChecks(rules: Rule[], context: CheckContext): Finding[] {

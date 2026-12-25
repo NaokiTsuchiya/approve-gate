@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Rule } from "../rules.ts";
 import type { ChangedFile } from "../verdict.ts";
-import { addedLines, type LabelEvent } from "./checker.ts";
-import { checkerNames, parseCheck, runChecks } from "./index.ts";
+import { addedLines, type CiJob, type LabelEvent } from "./checker.ts";
+import { checkerNames, ciParams, parseCheck, runChecks } from "./index.ts";
 import { stillRequested } from "./labels.ts";
 
 const context = (files: ChangedFile[]) => ({
@@ -19,6 +19,7 @@ const context = (files: ChangedFile[]) => ({
   files,
   changedFiles: files.length,
   sharedWith: [] as number[],
+  ci: [],
 });
 const rule = (name: string, params: unknown): Rule => ({
   id: name,
@@ -129,6 +130,7 @@ test("parseCheck rejects unknown checkers and invalid params", () => {
     "added-pattern",
     "author",
     "changed-paths",
+    "ci-result",
     "complete-diff",
     "labels",
     "max-changed-lines",
@@ -201,7 +203,7 @@ test("parseCheck explains what is wrong", () => {
     () => parseCheck("nope", {}),
     (error: Error) =>
       error.message ===
-      "check: nope というチェッカーはない（changed-paths, added-pattern, max-changed-lines, complete-diff, labels, author, shared-head, unreadable-change）",
+      "check: nope というチェッカーはない（changed-paths, added-pattern, max-changed-lines, complete-diff, labels, author, shared-head, unreadable-change, ci-result）",
   );
   assert.throws(
     () => parseCheck("changed-paths", { paths: [] }),
@@ -445,4 +447,77 @@ test("unreadable-change leaves out the paths a repository allows", () => {
     name: "unreadable-change",
     params: { allow: [] },
   });
+});
+
+const plan = { workflow: "ci.yml", jobs: ["plan-*", "extra"], title: "plan-result" };
+const reported = (value: unknown, title = "plan-result") => ({ title, message: JSON.stringify(value) });
+const same = { version: 1, hasChanges: false, risk: "LOW", reasons: [] };
+const ciJob = (values: Partial<CiJob> = {}): CiJob => ({
+  workflow: "ci.yml",
+  name: "plan-aws",
+  conclusion: "success",
+  results: [reported(same)],
+  ...values,
+});
+const ciMessages = (ci: CiJob[], fork = false) =>
+  runChecks([rule("ci-result", plan)], { ...context([]), ci, fork }).map((finding) => {
+    assert.deepEqual([finding.path, finding.line], ["", null]);
+    return finding.message;
+  });
+
+test("ci-result passes when every matching job reports exactly one harmless result", () => {
+  assert.deepEqual(ciMessages([ciJob()]), []);
+  const others = [
+    ciJob({ name: "extra", results: [reported(same), reported("noise", "other")] }),
+    ciJob({ name: "plan-gcp", conclusion: "skipped", results: [] }),
+    ciJob({ name: "lint", conclusion: "failure", results: [] }),
+    ciJob({ workflow: "other.yml", conclusion: "failure" }),
+  ];
+  assert.deepEqual(ciMessages([ciJob(), ...others]), []);
+});
+
+test("ci-result reports changes and risk with the reasons the job gave", () => {
+  const message = (value: object) => ciMessages([ciJob({ results: [reported({ ...same, ...value })] })]);
+  assert.deepEqual(message({ hasChanges: true }), ["plan-aws に差分がある（リスク LOW）"]);
+  assert.deepEqual(message({ hasChanges: true, risk: "HIGH", reasons: ["削除:\n\n### a", "b"] }), [
+    "plan-aws に差分がある（リスク HIGH）: 削除: ### a、b",
+  ]);
+  assert.deepEqual(message({ risk: "HIGH", reasons: ["x".repeat(201)] }), [
+    `plan-aws のリスクが HIGH: ${"x".repeat(200)}`,
+  ]);
+  const many = (count: number) => message({ risk: "HIGH", reasons: Array.from({ length: count }, (_, i) => `r${i}`) });
+  const ten = "r0、r1、r2、r3、r4、r5、r6、r7、r8、r9";
+  assert.deepEqual(many(10), [`plan-aws のリスクが HIGH: ${ten}`]);
+  assert.deepEqual(many(12), [`plan-aws のリスクが HIGH: ${ten}、ほか 2 件`]);
+});
+
+test("ci-result hands over when a result is missing, repeated or unreadable", () => {
+  const message = (values: Partial<CiJob>) => ciMessages([ciJob(values)]);
+  assert.deepEqual(message({ conclusion: "failure" }), ["plan-aws が成功していない（failure）"]);
+  assert.deepEqual(message({ results: [reported(same, "other")] }), ["plan-aws が結果（plan-result）を出していない"]);
+  assert.deepEqual(message({ results: [reported(same), reported(same)] }), [
+    "plan-aws の結果（plan-result）が 2 件以上あり、どれが正しいか分からない",
+  ]);
+  const unreadable = ["plan-aws の結果（plan-result）を読めない"];
+  assert.deepEqual(message({ results: [{ title: "plan-result", message: "{" }] }), unreadable);
+  for (const broken of [{ version: 2 }, { hasChanges: "false" }, { risk: "MEDIUM" }, { reasons: [1] }])
+    assert.deepEqual(message({ results: [reported({ ...same, ...broken })] }), unreadable);
+});
+
+test("ci-result hands over when no job reported and for forks", () => {
+  const none = ["ci.yml に、結果を出した job（plan-*、extra）がない"];
+  assert.deepEqual(ciMessages([]), none);
+  assert.deepEqual(ciMessages([ciJob({ conclusion: "skipped" })]), none);
+  assert.deepEqual(ciMessages([ciJob()], true), [
+    "fork の PR では、CI が終わったことが gate に届かないので、CI の結果を使えない",
+  ]);
+});
+
+test("ci-result needs a workflow, jobs and a title", () => {
+  assert.throws(() => parseCheck("ci-result", { ...plan, workflow: "" }), /workflow/);
+  assert.throws(() => parseCheck("ci-result", { ...plan, jobs: [] }), /jobs/);
+  assert.throws(() => parseCheck("ci-result", { ...plan, jobs: [""] }), /jobs\.0/);
+  assert.throws(() => parseCheck("ci-result", { ...plan, title: "" }), /title/);
+  assert.deepEqual(ciParams(rule("ci-result", plan)), plan);
+  assert.equal(ciParams(rule("shared-head", {})), null);
 });

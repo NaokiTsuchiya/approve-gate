@@ -32,6 +32,8 @@ interface FakeOptions {
   checksAt?: Record<string, readonly CheckRun[]>;
   pullsWithHead?: number[];
   labelEvents?: LabelEvent[];
+  ciJobs?: { id: number; name: string; conclusion: string }[];
+  annotations?: { title: string; message: string }[];
   existingComment?: number | null;
   review?: () => Promise<ReviewResult>;
   failComments?: boolean;
@@ -58,6 +60,7 @@ function setup(options: FakeOptions = {}) {
   const shared: number[][] = [];
   const deadlines: number[] = [];
   const asked: string[] = [];
+  const ciAsked: string[] = [];
   let pulls = 0;
   const github: GitHubClient = {
     pull: async () => ({
@@ -84,6 +87,14 @@ function setup(options: FakeOptions = {}) {
     },
     pullsWithHead: async () => options.pullsWithHead ?? [1],
     labelEvents: async () => options.labelEvents ?? [],
+    ciJobs: async (workflow, headSha) => {
+      ciAsked.push(`${workflow} ${headSha}`);
+      return options.ciJobs ?? null;
+    },
+    annotations: async (jobId) => {
+      ciAsked.push(`job ${jobId}`);
+      return options.annotations ?? [];
+    },
     startCheck: async (_name, _headSha, externalId) => {
       events.push("start");
       started.push(externalId);
@@ -148,10 +159,11 @@ function setup(options: FakeOptions = {}) {
     shared,
     deadlines,
     asked,
+    ciAsked,
   };
 }
 
-const judged: CheckRun = { id: 9, status: "completed", external_id: "judged:1:main" };
+const judged: CheckRun = { id: 9, status: "completed", external_id: "judged:1:main", conclusion: "success" };
 
 test("a clean PR gets a successful check run and no comment", async () => {
   const { deps, events, finished, comments, approvals, reviewed } = setup();
@@ -828,4 +840,64 @@ test("records that cannot finish before the deadline are returned to the queue u
   const late = at(5000);
   assert.deepEqual(await processRecords([opened("a")], late.deps, 0), []);
   assert.deepEqual(late.events, ["start", "finish", "approve head"]);
+});
+
+const CI_RULE = `rules:
+  - id: plan
+    severity: human
+    check: ci-result
+    with: { workflow: .github/workflows/ci.yml, jobs: ["plan-*"], title: plan-result }
+`;
+const ciJob: Job = { ...job, rerun: true, carryFrom: ["head"], workflow: ".github/workflows/ci.yml" };
+
+test("a PR whose rules need the CI waits with the check in progress and gives up the old approval", async () => {
+  const { deps, events, finished, comments, logs, dismissals, reviewed, ciAsked } = setup({ config: CI_RULE });
+  assert.deepEqual(await processJob(job, deps), { waitingFor: ".github/workflows/ci.yml" });
+  assert.deepEqual(ciAsked, [".github/workflows/ci.yml head"]);
+  assert.deepEqual(events, ["start", "dismiss"]);
+  assert.match(dismissals[0]?.message ?? "", /「CI の完了待ち」/);
+  assert.deepEqual([finished, comments, reviewed], [[], [], []]);
+  assert.deepEqual(logs, [
+    { event: "waiting", repository: "o/r", number: 1, headSha: "head", workflow: ".github/workflows/ci.yml" },
+  ]);
+});
+
+test("the end of the CI picks up the waiting check and judges with what the jobs reported", async () => {
+  const { deps, started, finishedAs, finished, ciAsked } = setup({
+    config: CI_RULE,
+    checks: [{ id: 9, status: "in_progress", external_id: "started:1:main" }],
+    ciJobs: [{ id: 31, name: "plan-aws", conclusion: "success" }],
+    annotations: [{ title: "plan-result", message: '{"version":1,"hasChanges":false,"risk":"LOW","reasons":[]}' }],
+  });
+  assert.deepEqual(await processJob(ciJob, deps), { verdict: "approve", costUsd: 0.2 });
+  assert.deepEqual(started, []);
+  assert.equal(finishedAs[0]?.id, 9);
+  assert.match(finishedAs[0]?.externalId ?? "", /^judged:1:main:[0-9a-f]{32}\.[0-9a-f]{8}$/);
+  assert.equal(finished[0]?.conclusion, "success");
+  assert.deepEqual(ciAsked, [".github/workflows/ci.yml head", "job 31"]);
+});
+
+test("a skipped delivery gives up the approval an interrupted verdict left behind", async () => {
+  const settled = async (delivery: Job, latest: Partial<CheckRun>, pr: Partial<PullRequest> = {}) => {
+    const { deps, events } = setup({ checks: [{ ...judged, ...latest }], pr });
+    assert.ok("skipped" in (await processJob(delivery, deps)));
+    return events;
+  };
+  const { deps, dismissals } = setup({ checks: [{ ...judged, conclusion: "action_required" }] });
+  await processJob(job, deps);
+  assert.match(dismissals[0]?.message ?? "", /「人に委ねる」/);
+  assert.deepEqual(await settled(ciJob, { conclusion: "action_required" }), ["dismiss"]);
+  assert.deepEqual(await settled(job, { conclusion: "action_required" }), ["dismiss"]);
+  assert.deepEqual(await settled(job, { conclusion: "neutral" }), ["dismiss"]);
+  assert.deepEqual(await settled(job, { conclusion: "success" }), []);
+  assert.deepEqual(await settled(ciJob, { conclusion: "success" }), []);
+  assert.deepEqual(await settled(ciJob, { status: "in_progress", conclusion: null }), []);
+  assert.deepEqual(await settled(job, { conclusion: "action_required" }, { state: "closed" }), []);
+  assert.deepEqual(await settled({ ...job, headSha: "old" }, { conclusion: "action_required" }), []);
+});
+
+test("the end of a CI the verdict did not use is skipped", async () => {
+  const { deps, events } = setup({ checks: [judged] });
+  assert.deepEqual(await processJob(ciJob, deps), { skipped: "ci-unused" });
+  assert.deepEqual(events, []);
 });

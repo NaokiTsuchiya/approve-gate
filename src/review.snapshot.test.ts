@@ -27,6 +27,7 @@ test("user prompt wraps the PR and each file in tags that carry the nonce", (t) 
         baseRef: "main",
         changedFiles: 2,
         sharedWith: [],
+        ci: [],
         files: [
           { filename: "a.ts", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+x" },
           { filename: "b.ts", additions: 0, deletions: 1, patch: "@@ -1 +0,0 @@\n-y" },

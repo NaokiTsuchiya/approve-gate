@@ -68,7 +68,17 @@ export interface FakeRequest {
   body: unknown;
 }
 
+export interface FakeWorkflowRun {
+  id: number;
+  path: string;
+  head_sha: string;
+  event: string;
+  status: string;
+  jobs: { id: number; name: string; conclusion: string | null }[];
+}
+
 interface FakeRepo {
+  workflowRuns: FakeWorkflowRun[];
   pulls: Map<number, FakePullRequest>;
   files: Map<number, FakeFile[]>;
   contents: Map<string, string>;
@@ -103,6 +113,7 @@ export class FakeGitHub {
   readonly issuedTokens: { installationId: number; token: string }[] = [];
   readonly requests: FakeRequest[] = [];
   private readonly repos = new Map<string, FakeRepo>();
+  private readonly jobAnnotations = new Map<number, { title: string | null; message: string }[]>();
   private nextId = 1000;
   private failures: { match: RegExp; status: number; headers: Record<string, string> }[] = [];
   private stalls: { match: RegExp; ms: number }[] = [];
@@ -117,6 +128,7 @@ export class FakeGitHub {
     let repo = this.repos.get(key);
     if (!repo) {
       repo = {
+        workflowRuns: [],
         pulls: new Map(),
         files: new Map(),
         contents: new Map(),
@@ -162,6 +174,15 @@ export class FakeGitHub {
     const list = this.repo(owner, name).events.get(number) ?? [];
     list.push({ id: this.nextId++, ...event });
     this.repo(owner, name).events.set(number, list);
+  }
+
+  setWorkflowRun(owner: string, name: string, run: FakeWorkflowRun): void {
+    const repo = this.repo(owner, name);
+    repo.workflowRuns = [...repo.workflowRuns.filter(({ id }) => id !== run.id), run];
+  }
+
+  addJobAnnotation(jobId: number, annotation: { title: string | null; message: string }): void {
+    this.jobAnnotations.set(jobId, [...(this.jobAnnotations.get(jobId) ?? []), annotation]);
   }
 
   comments(owner: string, name: string, number: number): FakeComment[] {
@@ -255,6 +276,30 @@ export class FakeGitHub {
   }
 
   private readonly routes: Route[] = [
+    {
+      method: "GET",
+      pattern: /^\/actions\/runs$/,
+      handle: (_, { repo, url }) => {
+        const query = url.searchParams;
+        const runs = repo.workflowRuns.filter(
+          (run) => run.head_sha === query.get("head_sha") && run.event === query.get("event"),
+        );
+        return json({ total_count: runs.length, workflow_runs: this.page(runs, url) });
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/actions\/runs\/(\d+)\/jobs$/,
+      handle: (m, { repo, url }) => {
+        const run = repo.workflowRuns.find(({ id }) => id === Number(m[1]));
+        return run ? json({ total_count: run.jobs.length, jobs: this.page(run.jobs, url) }) : notFound();
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/check-runs\/(\d+)\/annotations$/,
+      handle: (m, { url }) => json(this.page(this.jobAnnotations.get(Number(m[1])) ?? [], url)),
+    },
     {
       method: "GET",
       pattern: /^\/pulls$/,

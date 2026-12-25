@@ -12,6 +12,7 @@ import {
   movedSince,
   resumableCheck,
   skipReason,
+  withWorkflows,
 } from "./delivery.ts";
 
 const common = { installation: { id: 7 }, repository: { name: "infra", owner: { login: "o" } } };
@@ -351,4 +352,58 @@ test("a PR that changed while it was being judged is reported with what moved", 
   assert.equal(movedSince(judged, { ...judged, state: "closed" }), "closed");
   assert.equal(movedSince(judged, { state: "closed", head: { sha: "h2" }, base: { ref: "release" } }), "closed");
   assert.equal(movedSince(judged, { state: "open", head: { sha: "h2" }, base: { ref: "release" } }), "head");
+});
+
+const finishedCi = (run: object = {}, action = "completed") =>
+  jobFromDelivery(
+    JSON.stringify({
+      ...common,
+      action,
+      workflow_run: {
+        event: "pull_request",
+        path: "ci.yml",
+        head_sha: "sha12",
+        pull_requests: [{ number: 12 }],
+        ...run,
+      },
+    }),
+  );
+
+test("the end of a pull_request workflow is a job for its PR", () => {
+  assert.deepEqual(finishedCi(), {
+    owner: "o",
+    repo: common.repository.name,
+    number: 12,
+    installationId: common.installation.id,
+    headSha: "sha12",
+    rerun: true,
+    carryFrom: ["sha12"],
+    workflow: "ci.yml",
+  });
+  assert.equal(finishedCi({}, "requested"), null);
+  assert.equal(finishedCi({ event: "push" }), null);
+  assert.equal(finishedCi({ pull_requests: [] }), null);
+});
+
+test("the end of a workflow matters only to a waiting check or a verdict that used that workflow", () => {
+  const pr = { number: 12, state: "open", head: { sha: "sha12" }, base: { ref: "main" } };
+  const ended = finishedCi();
+  assert.ok(ended);
+  const reason = (external_id: string | null, status = "completed") =>
+    skipReason(ended, pr, { id: 1, status, external_id });
+  const used = withWorkflows("f".repeat(32), ["other.yml", "ci.yml"]);
+  assert.match(used, /^f{32}\.[0-9a-f]{8}\.[0-9a-f]{8}$/);
+  assert.equal(withWorkflows("f", []), "f");
+  assert.equal(reason(`judged:12:main:${used}`), null);
+  assert.equal(reason("started:12:main", "in_progress"), null);
+  assert.equal(skipReason(ended, pr, null), "ci-unused");
+  assert.equal(reason("started:12:main"), "ci-unused");
+  assert.equal(reason("judged:12:main"), "ci-unused");
+  assert.equal(reason(`judged:12:main:${withWorkflows("f", ["other.yml"])}`), "ci-unused");
+  assert.equal(reason(`judged:12:other:${used}`), "ci-unused");
+  const lookalike = withWorkflows("release", ["ci.yml"]);
+  const base = { ...pr, base: { ref: `${lookalike}.x` } };
+  const unrelated = { id: 1, status: "completed", external_id: `judged:12:${lookalike}.x:f` };
+  assert.equal(skipReason(ended, base, unrelated), "ci-unused");
+  assert.equal(skipReason({ ...ended, headSha: "old" }, pr, null), "superseded");
 });

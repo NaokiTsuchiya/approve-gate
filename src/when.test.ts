@@ -16,6 +16,7 @@ const context = (overrides: Partial<CheckContext> = {}): CheckContext => ({
   files: [{ filename: "pnpm-lock.yaml", additions: 1, deletions: 1 }],
   changedFiles: 1,
   sharedWith: [],
+  ci: [],
   ...overrides,
 });
 

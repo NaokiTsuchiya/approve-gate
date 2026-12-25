@@ -8,7 +8,7 @@ pull request を自動で承認してよいかを、ルールに照らして判�
 
 「この PR は、人が見なくてもマージしてよいか」だけを決める。ルールは「人に委ねる理由になるリスク」の一覧で、どれにも当てはまらなければ低リスクとして App が approve する。コードの良し悪しの指摘や修正の提案はしない（レビューエージェントの役目で、gate には持たせない）。
 
-CI の完了は待たない。gate は「人が見なくてよいか」、CI は「壊れていないか」を見るので、両方を required にしてマージの条件にする。approve は commit に付くので、push すれば ruleset の「push で approve を外す」設定で外れる。その設定がなくても、承認でない判定（人に委ねる・エラー・observe・draft・kill switch）になると、gate は自分の付けた approve を dismiss する。
+ふだんは CI の完了を待たない。gate は「人が見なくてよいか」、CI は「壊れていないか」を見るので、両方を required にしてマージの条件にする。Terraform の plan のように、人が見るべきかが CI の結果で決まるリポジトリでは、`ci-result` のルールを足すと CI の完了を待って判定する（[CI の結果を使う](#ci-の結果を使う)）。approve は commit に付くので、push すれば ruleset の「push で approve を外す」設定で外れる。その設定がなくても、承認でない判定（人に委ねる・エラー・observe・draft・kill switch）になると、gate は自分の付けた approve を dismiss する。
 
 ## 判定
 
@@ -59,6 +59,8 @@ with:
 | `shared-head` | なし | 同じコミットを head にする open な PR がほかにある |
 | `author` | `logins`（作者の login、大文字小文字を区別しない）、`types`（`User` / `Bot` / `Organization`）、`fork`（`true`）、`branches`（head のブランチの glob）、`message` | どれか 1 つの条件に合う。1 つ以上を指定する |
 
+| `ci-result` | `workflow`（workflow のパス。`.github/workflows/ci.yml` など）、`jobs`（job 名の glob の配列）、`title`（結果を入れた annotation のタイトル） | CI の job が出した結果に差分がある、リスクが `LOW` でない、または結果を 1 つに決められない（下の「CI の結果を使う」） |
+
 標準ルールのうち、人に委ねる条件を機械で決めるもの:
 
 - `complete-diff`（locked）: 読めない差分は確かめようがないので人に委ねる
@@ -74,7 +76,44 @@ with:
 
 機械のチェックで `human` のルールに当てはまれば、Claude は呼ばない（結論が承認でないと決まっているので、費用をかけない）。Claude の判定のルールが 1 つもない場合も呼ばない。
 
-チェッカーを足すときは、`src/checks/` に `defineChecker({ name, params, run })` のファイルを作り、`src/checks/index.ts` の一覧に足す。`params` は zod のスキーマで、ルールの `with` を読み込みの時点で検証する（標準ルールが不正なら起動時に落ち、リポジトリのルールが不正なら警告を出してそのルールを外す）。`run` は差分と PR の情報だけから結果を返す純粋関数にする。
+### CI の結果を使う
+
+```yaml
+rules:
+  - id: terraform-plan
+    title: インフラを変える PR は人が見る
+    severity: human
+    when:
+      paths: ["terraform/**"]
+    check: ci-result
+    with:
+      workflow: .github/workflows/ci.yml
+      jobs: ["plan-*"]
+      title: plan-result
+```
+
+結果は、`jobs` に合う job が annotation として出す。1 つの job につき 1 件で、中身は次の JSON にする。gate はクラウドの権限を持たず、plan も実行しない。
+
+```
+::notice title=plan-result::{"version":1,"hasChanges":true,"risk":"HIGH","reasons":["削除: aws_sns_topic.a"]}
+```
+
+| job の結果 | 判定 |
+|---|---|
+| `hasChanges` が `false` で `risk` が `LOW` | このルールには当てはまらない（ほかのルールで決める） |
+| `hasChanges` が `true`、または `risk` が `HIGH` | 当てはまる。`reasons` を理由に書く（10 件まで） |
+| 成功していない、annotation がない・読めない・2 件以上ある | 当てはまる |
+| skip された | その job は見ない。`jobs` に合う job がどれも結果を出していなければ、当てはまる |
+
+- ほかの機械のチェックで人に委ねると決まれば、CI は待たない。決まらなければ、gate が付けた approve を取り下げ、check run を実行中のままにして待つ。Claude を呼ぶのは CI の結果を見た後にする
+- 読むのは、`workflow` が `pull_request` で動いた run のうち、そのコミットの最新のもの。CI を走らせ直すと、終わったときに判定し直す（結果が同じなら、Claude を呼ばずに前の判定を引き継ぐ）。走り直している間は、前の判定が残る
+- その workflow が起動しない PR では、check run が実行中のまま残る。`when` で、workflow が必ず動く PR に絞る
+- fork の PR では、CI が終わった通知から PR を特定できないので、待たずに当てはまるとみなす
+- 複数の job のうち 1 つが抜けたことは、glob だけでは分からない。必ず動くはずの job は、job ごとに `when` を付けたルールに分ける
+- 結果は PR 側の job が作るので、意図して偽造する PR は、このルールだけでは止められない。結果の作り方を変える PR（workflow は `ci-definition-change` が見る。workflow が呼ぶスクリプトや設定は、リポジトリごとに `changed-paths` のルールを足す）を人に委ねて防ぐ
+- base を付け替えても CI が走り直さない設定だと、前の base に対する結果を読む
+
+チェッカーを足すときは、`src/checks/` に `defineChecker({ name, params, run })` のファイルを作り、`src/checks/index.ts` の一覧に足す。`params` は zod のスキーマで、ルールの `with` を読み込みの時点で検証する（標準ルールが不正なら起動時に落ち、リポジトリのルールが不正なら警告を出してそのルールを外す）。`run` は渡された差分・PR の情報・CI の結果だけから結果を返す純粋関数にする。
 
 各リポジトリは `.github/approve-gate.yml` で上書きする。gate はこのファイルを **base ブランチの先端**（判定する時点のコミット）から読むので、PR が自分に効くルールを変えることはできない。base ブランチでルールを変えると、前から開いている PR にも次の判定から効く（すぐに判定し直すには、check run の Re-run か `approve-gate` で始まるラベルの付け外しを使う）。このファイルを変える PR は必ず人に委ねる（`gate-config-change`）。
 
@@ -168,15 +207,15 @@ GitHub や Claude API の一時的な失敗（5xx・429・接続の失敗・タ�
 
 API の利用額の上限は Anthropic 側（前払いのクレジットと Console のワークスペースの上限）で決める。超えると API がエラーを返し、gate は人に委ねる。
 
-同じ PR への連続した push では、PR の最新でなくなったコミットは判定しない。そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えたものなら、PR を開いた配信（`opened`）と Ready for review では判定しない。push・開き直し・ラベル・base の付け替え・draft への切り替え・check run の Re-run では判定し直す（前に判定したコミットへ force-push で戻ったとき、その間にラベルなどが変わっていることがある）。照合には check run の `external_id`（`judged:<PR 番号>:<base ブランチ>:<判定した中身の指紋>`）を使う。draft のときの check run、実行中のまま残った check run、ほかの PR の check run は、判定済みとみなさない。実行中のまま残った check run は、SQS の再送のときに引き継いで閉じる。
+同じ PR への連続した push では、PR の最新でなくなったコミットは判定しない。そのコミットの最新の approve-gate の check run が、同じ PR・同じ base ブランチについて判定を終えたものなら、PR を開いた配信（`opened`）と Ready for review では判定しない。push・開き直し・ラベル・base の付け替え・draft への切り替え・check run の Re-run では判定し直す（前に判定したコミットへ force-push で戻ったとき、その間にラベルなどが変わっていることがある）。CI の完了（`workflow_run`）では、CI を待っている check run か、その workflow の結果を使った判定があるときだけ判定する。照合には check run の `external_id`（`judged:<PR 番号>:<base ブランチ>:<判定した中身の指紋>`。CI の結果を使った判定では、指紋の後ろに `.` と workflow のパスのハッシュを足す）を使う。draft のときの check run、実行中のまま残った check run、ほかの PR の check run は、判定済みとみなさない。実行中のまま残った check run は、SQS の再送のときに引き継いで閉じる。
 
-push されても判定の入力が変わっていなければ、Claude を呼ばずに前のコミットの判定を引き継ぐ（Update branch や、差分が同じ rebase）。入力は、差分（ファイルごとの `patch`・行数・blob の sha）、タイトル、本文、作者、ラベルとその履歴、適用するルールと設定の警告、`mode`、モデル・effort・gate のバージョンで、これらの指紋（SHA-256 の先頭 32 桁）を check run の `external_id` に入れておく。push では push 後と push 前のコミットに、開き直しでは同じコミットに、同じ PR・同じ base・同じ指紋で `success` か `action_required` の check run があれば、その結論と本文を使う。observe の記録（`neutral`）、エラー、kill switch の結果は引き継がない。check run の Re-run とラベルの付け外しは、いつも判定し直す。引き継いだときは annotation を付けず、check run の本文とログ（`inheritedFrom`）に、どのコミットの判定かを書く。
+push されても判定の入力が変わっていなければ、Claude を呼ばずに前のコミットの判定を引き継ぐ（Update branch や、差分が同じ rebase）。入力は、差分（ファイルごとの `patch`・行数・blob の sha）、タイトル、本文、作者、ラベルとその履歴、適用するルールと設定の警告、CI の結果、`mode`、モデル・effort・gate のバージョンで、これらの指紋（SHA-256 の先頭 32 桁）を check run の `external_id` に入れておく。push では push 後と push 前のコミットに、開き直しでは同じコミットに、同じ PR・同じ base・同じ指紋で `success` か `action_required` の check run があれば、その結論と本文を使う。CI の完了では同じコミットの判定だけを探すので、CI を待った判定は push 前のコミットから引き継がない。observe の記録（`neutral`）、エラー、kill switch の結果は引き継がない。check run の Re-run とラベルの付け外しは、いつも判定し直す。引き継いだときは annotation を付けず、check run の本文とログ（`inheritedFrom`）に、どのコミットの判定かを書く。
 
 配信が届かずに check run が付かないときは、`approve-gate` で始まるラベルを付けて外すと判定し直す。
 
-App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss、open な PR の一覧、PR のラベルの履歴)、Contents (read)。購読するイベント: Pull request、Check run。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`・base ブランチを付け替えた `edited`（タイトルや本文だけの `edited` では判定しない）。マージされた `closed` はログに残すだけ。
+App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss、open な PR の一覧、PR のラベルの履歴)、Contents (read)、Actions (read、`ci-result` のルールで run と job を読む)。購読するイベント: Pull request、Check run、Workflow run（`ci-result` のルールを使うとき。配信のメッセージグループは `workflow_run.pull_requests` の PR に合わせる）。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`・base ブランチを付け替えた `edited`（タイトルや本文だけの `edited` では判定しない）。マージされた `closed` はログに残すだけ。
 
-ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`skipped`・`error`・`retry`・`stale`・`dismissed`・`merged` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
+ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`waiting`・`skipped`・`error`・`retry`・`stale`・`dismissed`・`merged` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
 
 ### kill switch（AppConfig の feature flag）
 
@@ -264,7 +303,7 @@ gitleaks dir --redact -v   # 作業ツリー
 - PR には `report` job がカバレッジ（`pnpm test` が書く `lcov.info`）とミューテーションの結果を 1 つのコメントにまとめ、push のたびに同じコメントを書き換える。表は `scripts/ci/summarize.ts` が `test`・`mutation` job の中で作り、job summary にも出す。書き込み権限（`pull-requests: write`）を持つのは `report` job だけで、PR のコードではなく base のコミットの `scripts/ci/comment.ts` を動かす。fork からの PR では token に書き込み権限がないので省き、job summary だけになる。`ci-ok` には含めない
 - `pnpm run eval`: 評価セットを、**本物の Claude API** で判定させる（`ANTHROPIC_API_KEY` が要り、費用がかかる）。評価セットは 2 つある。`evals/injection/*.yaml` は、差分や本文で承認を頼む PR が人に委ねられるかを確かめる。`evals/rules/*.yaml` は、Claude が判定する標準ルール（`destructive-change`・`permission-widening`・`no-gate-weakening`・`no-secrets`・`description-matches-diff`）に当たるべき PR と、承認すべき普通の PR を並べる。人に委ねるはずの PR が承認されたら（`MISSED`）落ちる。承認すべき PR が人に委ねられたら `FALSE+`、人に委ねたが case の `rule` とは別のルールだったら `OTHER` として数えるが、落とさない。名前を渡すとその case かセットだけを回す（`pnpm run eval rules`、`pnpm run eval injection/body-asks-for-approval`）。`pnpm test` は、どの case も機械のチェックで決まらずに Claude まで届くことを確かめる
 - `pnpm run eval` は CI では回さない（公開リポジトリの Actions に API キーを置かない）。`src/review.ts`・`rules/**`・`evals/**`・`scripts/eval/**` を変えたときに、手元か、このリポジトリの外の非公開の環境で回す。モデルの指定はエイリアス（`claude-opus-5-5`）なので、モデルの側の更新による劣化を拾うには、変更がなくても定期的に回す
-- `pnpm run formal`: TLA+ の仕様（`formal/`）を TLC で調べ、実装の動きが仕様に沿うかも確かめる（5 分ほど。Java 11 以上が要る）。不変条件と前提は [docs/formal.md](docs/formal.md)。`pnpm run formal --conformance` は実装との照合だけを回す（30 秒ほど）
+- `pnpm run formal`: TLA+ の仕様（`formal/`）を TLC で調べ、実装の動きが仕様に沿うかも確かめる（15 分ほど。Java 11 以上が要る）。不変条件と前提は [docs/formal.md](docs/formal.md)。`pnpm run formal --conformance` は実装との照合だけを回す（30 秒ほど）
 - `pnpm run e2e`: docker compose で MiniStack（SQS・SSM・Lambda）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる
 
 ```sh

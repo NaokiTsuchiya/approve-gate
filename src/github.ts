@@ -204,6 +204,32 @@ export class GitHub {
     return events.sort((a, b) => a.id - b.id).map(({ id: _, ...event }) => event);
   }
 
+  async ciJobs(workflow: string, headSha: string): Promise<{ id: number; name: string; conclusion: string }[] | null> {
+    const query = `head_sha=${headSha}&event=pull_request&per_page=100`;
+    const { workflow_runs } = json<{ workflow_runs: { id: number; path: string; status: string }[] }>(
+      await this.request("GET", `/actions/runs?${query}`),
+    );
+    const [run] = workflow_runs.filter(({ path }) => path === workflow).sort((a, b) => b.id - a.id);
+    if (run?.status !== "completed") return null;
+    const jobs: { id: number; name: string; conclusion: string | null }[] = [];
+    for (let page = 1; jobs.length === (page - 1) * 100; page++) {
+      const response = await this.request("GET", `/actions/runs/${run.id}/jobs?per_page=100&page=${page}`);
+      jobs.push(...json<{ jobs: typeof jobs }>(response).jobs);
+    }
+    const finished = jobs.flatMap(({ id, name, conclusion }) => (conclusion === null ? [] : { id, name, conclusion }));
+    return finished.length === jobs.length ? finished : null;
+  }
+
+  async annotations(checkRunId: number): Promise<{ title: string; message: string }[]> {
+    const annotations: { title: string; message: string }[] = [];
+    for (let page = 1; ; page++) {
+      const response = await this.request("GET", `/check-runs/${checkRunId}/annotations?per_page=100&page=${page}`);
+      const batch = json<{ title: string | null; message: string | null }[]>(response);
+      annotations.push(...batch.map(({ title, message }) => ({ title: String(title), message: String(message) })));
+      if (batch.length < 100) return annotations;
+    }
+  }
+
   async startCheck(name: string, headSha: string, externalId: string): Promise<number> {
     const response = await this.request("POST", "/check-runs", {
       body: { name, head_sha: headSha, status: "in_progress", external_id: externalId },

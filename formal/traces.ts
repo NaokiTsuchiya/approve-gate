@@ -1,7 +1,9 @@
 import type { FakePullRequest } from "../fakes/github.ts";
 import { withFakes } from "../fakes/msw.ts";
+import { withWorkflows } from "../src/delivery.ts";
 import { GitHub } from "../src/github.ts";
 import { loadStandardRules } from "../src/standard-rules.ts";
+import { GATE_CONFIG_PATH } from "../src/verdict.ts";
 import { type GitHubClient, processRecords, type WorkerDeps } from "../src/worker.ts";
 
 export const COMMITS = ["c1", "c2", "c3"];
@@ -11,6 +13,10 @@ export const MAX_FAULTS = 2;
 
 const LABEL = "approve-gate/human";
 const NUMBER = 1;
+const TIP = "a".repeat(40);
+const WORKFLOW = "ci.yml";
+const CI_RULE = `rules: [{ id: plan, severity: human, check: ci-result, with: { workflow: ${WORKFLOW}, jobs: [plan], title: plan } }]`;
+const USED_CI = withWorkflows("", [WORKFLOW]);
 const RULES = loadStandardRules("rules", "standard");
 
 interface Delivery {
@@ -21,12 +27,13 @@ interface Delivery {
 interface Step {
   act: string;
   arg: string | number | null;
-  checks: { head: string; base: string; result: string; judged: boolean }[];
+  checks: { head: string; base: string; result: string; judged: boolean; ci: boolean }[];
   approvals: string[];
 }
 
 export interface Trace {
   safe: [string, string][];
+  usesCi: boolean;
   pr: { head: string; base: string; human: boolean; draft: boolean; open: boolean };
   steps: Step[];
 }
@@ -104,6 +111,8 @@ function actOf(method: string, count: number): string | null {
       return "labels";
     case "files":
       return "judge";
+    case "ciJobs":
+      return "ci";
     case "finishCheck":
       return "finish";
     case "approve":
@@ -123,6 +132,8 @@ export function record(seed: number): Promise<Trace> {
     const safe = COMMITS.flatMap((c) => BASES.map((b): [string, string] => [c, b])).filter(() => chance(0.5));
     const pr = { head: "c1", base: "main", human: false, draft: chance(0.3), open: true };
     const initial = { ...pr };
+    const usesCi = chance(0.6);
+    const ci = new Map(COMMITS.map((c) => [c, "running"]));
     const queue: Delivery[] = [];
     const steps: Step[] = [];
     let changes = 0;
@@ -164,6 +175,7 @@ export function record(seed: number): Promise<Trace> {
             base: base ?? "",
             result: run.conclusion ?? "none",
             judged: kind === "judged",
+            ci: kind === "judged" && run.external_id?.endsWith(USED_CI) === true,
           };
         }),
         approvals: [
@@ -186,7 +198,36 @@ export function record(seed: number): Promise<Trace> {
       });
       return () => deliver(event, { label: { name: LABEL } });
     };
+    const setCi = (commit: string, state: "ok" | "bad" | "running") => {
+      ci.set(commit, state);
+      const id = COMMITS.indexOf(commit) + 1;
+      const status = state === "running" ? "in_progress" : "completed";
+      const conclusion = state === "running" ? null : state === "ok" ? "success" : "failure";
+      const jobs = [{ id, name: "plan", conclusion }];
+      fake.setWorkflowRun("o", "r", { id, path: WORKFLOW, head_sha: commit, event: "pull_request", status, jobs });
+      if (state !== "running" && pr.open) {
+        const workflow_run = {
+          event: "pull_request",
+          path: WORKFLOW,
+          head_sha: commit,
+          pull_requests: [{ number: NUMBER }],
+        };
+        const common = {
+          action: "completed",
+          installation: { id: 7 },
+          repository: { name: "r", owner: { login: "o" } },
+        };
+        queue.push({ id: changes, payload: { ...common, workflow_run } });
+      }
+      observe(state === "running" ? "ci-rerun" : `ci-${state}`, commit);
+    };
+    const changeCi = () => {
+      const commit = chance(0.7) ? pr.head : pick(COMMITS);
+      changes++;
+      setCi(commit, ci.get(commit) === "running" ? (chance(0.7) ? "ok" : "bad") : "running");
+    };
     const change = () => {
+      if (usesCi && chance(0.4)) return changeCi();
       const options: [string, () => () => void][] = [["label", () => label("labeled")]];
       if (pr.human) options[0] = ["unlabel", () => label("unlabeled")];
       if (pr.open) {
@@ -253,7 +294,13 @@ export function record(seed: number): Promise<Trace> {
       },
     };
 
-    for (const base of BASES) fake.setTip("o", "r", base, "a".repeat(40));
+    for (const base of BASES) fake.setTip("o", "r", base, TIP);
+    if (usesCi) fake.setFile("o", "r", TIP, GATE_CONFIG_PATH, CI_RULE);
+    for (const id of COMMITS.keys())
+      fake.addJobAnnotation(id + 1, {
+        title: "plan",
+        message: '{"version":1,"hasChanges":false,"risk":"LOW","reasons":[]}',
+      });
     sync();
     deliver("opened");
 
@@ -298,7 +345,7 @@ export function record(seed: number): Promise<Trace> {
       }
     }
     observe("quiet");
-    return { safe, pr: initial, steps };
+    return { safe, usesCi, pr: initial, steps };
   });
 }
 
