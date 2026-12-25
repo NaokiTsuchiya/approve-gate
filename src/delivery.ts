@@ -209,11 +209,6 @@ export function withWorkflows(fingerprint: string, workflows: string[]): string 
   return [fingerprint, ...workflows.map(workflowKey)].join(".");
 }
 
-export function withTrigger(fingerprint: string | null, workflow: string | undefined): string | null {
-  if (workflow === undefined || fingerprint?.split(".").includes(workflowKey(workflow))) return fingerprint;
-  return withWorkflows(fingerprint ?? "", [workflow]);
-}
-
 function usedWorkflow(run: CheckRun | null, pr: Judged, workflow: string): boolean {
   if (!isJudged(run, pr)) return false;
   const fingerprint = run.external_id.slice(checkIds(pr).judged.length);

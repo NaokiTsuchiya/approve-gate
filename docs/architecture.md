@@ -87,7 +87,7 @@ check run は PR ではなくコミットに付き、required check はそのコ
 
 ### 承認を取り下げる
 
-approve は、同じコミットの判定し直し（Re-run・ラベル・draft への切り替え）で結論が変わっても残る。ruleset が push で approve を外さない設定なら、古いコミットへの approve も残る。そのため、承認でない判定（人に委ねる・エラー・observe・draft・kill switch）のたびに、PR のレビューから gate の approve（マーカー付きの本文で、Bot が付けた `APPROVED`）を探して dismiss する。dismiss に失敗しても check run は `action_required` のままなので、gate の check を required にしていればマージは止まる。
+approve は、同じコミットの判定し直し（Re-run・ラベル・draft への切り替え）で結論が変わっても残る。ruleset が push で approve を外さない設定なら、古いコミットへの approve も残る。そのため、承認でない判定（人に委ねる・エラー・observe・draft・kill switch）のたびに、PR のレビューから gate の approve（マーカー付きの本文で、Bot が付けた `APPROVED`）を探して dismiss する。判定を書いた直後に落ちると approve が残るので、判定済みとして飛ばす配信でも、最新の check run が合格でなければ dismiss する。dismiss に失敗しても check run は `action_required` のままなので、gate の check を required にしていればマージは止まる。
 
 ### 人の側から止める
 

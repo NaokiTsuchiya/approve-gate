@@ -11,7 +11,6 @@ import {
   resumableCheck,
   type Skip,
   skipReason,
-  withTrigger,
 } from "./delivery.ts";
 import { TransientError } from "./errors.ts";
 import { type GateDeps, type GateResult, runGate } from "./gate.ts";
@@ -103,19 +102,12 @@ async function approve(github: GitHubClient, job: Job, record: string[], deps: W
   }
 }
 
-async function settleApproval(
-  github: GitHubClient,
-  job: Job,
-  outcome: Outcome,
-  record: string[] | null,
-  deps: WorkerDeps,
-): Promise<void> {
-  if (outcome.conclusion === "success" && record) return approve(github, job, record, deps);
+async function dismiss(github: GitHubClient, job: Job, title: string, deps: WorkerDeps): Promise<void> {
   try {
     const dismissed = await github.dismissApprovals(
       job.number,
       COMMENT_MARKER,
-      `approve-gate: ${job.headSha} の判定が「${outcome.title}」になったので、approve-gate の承認を取り下げる。`,
+      `approve-gate: ${job.headSha} の判定が「${title}」になったので、approve-gate の承認を取り下げる。`,
     );
     if (dismissed.length > 0) deps.log({ event: "dismissed", ...where(job), reviews: dismissed });
   } catch (error) {
@@ -141,7 +133,8 @@ async function settle(
     deps.log({ event: "recheck-error", ...where(job), error: String(error) });
     return false;
   }
-  await settleApproval(github, job, outcome, record, deps);
+  if (outcome.conclusion === "success" && record) await approve(github, job, record, deps);
+  else await dismiss(github, job, outcome.title, deps);
   return true;
 }
 
@@ -170,6 +163,9 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
   const skipped = skipReason(job, pr, latest);
   if (skipped) {
     deps.log({ event: "skipped", ...where(job), reason: skipped });
+    const handedOver = latest?.status === "completed" && latest.conclusion !== "success";
+    if ((skipped === "ci-unused" || skipped === "already-reviewed") && handedOver)
+      await dismiss(github, job, "人に委ねる", deps);
     return { skipped };
   }
 
@@ -218,9 +214,7 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
       version: deps.version,
     };
     const outcome = withAudit(mode === "observe" ? observed(result.outcome) : result.outcome, audit);
-    const { fingerprint } = result;
-    const marked = outcome.conclusion === "success" ? fingerprint : withTrigger(fingerprint, job.workflow);
-    await github.finishCheck(checkId, outcome, result.judged ? judgedId(pr, marked) : null);
+    await github.finishCheck(checkId, outcome, result.judged ? judgedId(pr, result.fingerprint) : null);
     const settled = await settle(github, job, pr, outcome, auditLines(audit), deps);
     if (settled && result.judged) await comment(github, job, outcome, deps);
     deps.log({
@@ -253,7 +247,7 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
     }
     deps.log({ event: "error", ...where(job), error: message });
     const outcome = humanOutcome(`gate がエラーで止まった: ${message}\n\nやり直すときは check run の Re-run を使う。`);
-    await github.finishCheck(checkId, outcome, judgedId(pr, withTrigger(null, job.workflow)));
+    await github.finishCheck(checkId, outcome, ids.judged);
     if (await settle(github, job, pr, outcome, null, deps)) await comment(github, job, outcome, deps);
     return { error: message };
   }

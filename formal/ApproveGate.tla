@@ -16,7 +16,7 @@ CONSTANTS
   Weaken       \* 外す守り。空なら実装どおり
 
 Weakenings == {"unpinned-files", "draft-neutral", "trust-returned-head", "trust-reopened",
-               "approved-while-waiting", "trust-ci-rerun", "unmarked-ci-verdict"}
+               "approved-while-waiting", "trust-ci-rerun", "unsettled-skip"}
 
 ASSUME Weaken \subseteq Weakenings
 
@@ -144,13 +144,16 @@ List(w) ==
       \* CI の完了は、それを待っている判定と、CI の結果を使った判定にだけ関わる
       unused == job.d.event = "ci" /\ ~resumable
                 /\ (judged => ~checks[i].ci \/ "trust-ci-rerun" \in Weaken)
+      \* 判定を書いて approve を取り下げる前に落ちていたら、飛ばす配信が代わりに取り下げる
+      handedOver == i # 0 /\ checks[i].result \notin {None, "success"} /\ "unsettled-skip" \notin Weaken
+      Skip == IF handedOver THEN [pc |-> "settle", d |-> job.d, verdict |-> ErrorVerdict] ELSE Idle
   IN
   /\ job.pc = "list"
   /\ Goto(w,
        CASE ~job.seen.open -> Idle
          [] job.seen.head # job.d.head -> Idle
-         [] unused -> Idle
-         [] judged /\ ~Rerun(job.d.event) -> Idle
+         [] unused -> Skip
+         [] judged /\ ~Rerun(job.d.event) -> Skip
          [] resumable -> Begin(job, i)
          [] OTHER -> [job EXCEPT !.pc = "start"])
   /\ UNCHANGED <<safe, usesCi, ci, pr, checks, approvals, queue, changes, faults>>
@@ -211,16 +214,11 @@ JudgeFails(w) ==
   /\ UNCHANGED <<safe, usesCi, ci, pr, checks, approvals, queue, changes>>
 
 Finish(w) ==
-  LET job == jobs[w]
-      \* CI の完了で始めた判定は、承認しないとき、CI の結果を使わなくても印を残す。
-      \* approve を取り下げる前に落ちても、配信のやり直しで判定し直せる
-      marked == /\ job.d.event = "ci" /\ job.verdict.judged /\ job.verdict.result # "success"
-                /\ "unmarked-ci-verdict" \notin Weaken
-  IN
+  LET job == jobs[w] IN
   /\ job.pc = "finish"
   /\ checks' = [checks EXCEPT ![job.id] =
        [@ EXCEPT !.result = job.verdict.result, !.judged = job.verdict.judged,
-                !.read = job.verdict.read, !.ci = job.verdict.ci \/ marked]]
+                !.read = job.verdict.read, !.ci = job.verdict.ci]]
   /\ Goto(w, [job EXCEPT !.pc = "recheck"])
   /\ UNCHANGED <<safe, usesCi, ci, pr, approvals, queue, changes, faults>>
 

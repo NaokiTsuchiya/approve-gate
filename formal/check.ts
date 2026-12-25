@@ -64,8 +64,8 @@ const WEAKENED: Model[] = [
     violates: "PassingIsCurrent",
   },
   {
-    name: "CI の完了で始めた判定に印を残さない",
-    weaken: "unmarked-ci-verdict",
+    name: "飛ばす配信で approve を取り下げない",
+    weaken: "unsettled-skip",
     ci: [true],
     bases: 1,
     maxChanges: 3,
@@ -94,7 +94,7 @@ function config(model: Model): string {
   const behavior = {
     ApproveGate: "SPECIFICATION Spec",
     Conformance: "INIT ConformanceInit\nNEXT ConformanceNext",
-    Unbounded: "INIT UnboundedInit\nNEXT Next\nVIEW Same",
+    Unbounded: "INIT UnboundedInit\nNEXT UnboundedNext\nVIEW Same",
   }[model.module ?? "ApproveGate"];
   const invariants = model.violates ? [model.violates] : INVARIANTS;
   return [
