@@ -291,7 +291,9 @@ test("the KMS key and the federation rule are required", () => {
     /ANTHROPIC_SERVICE_ACCOUNT_ID/,
   );
   assert.throws(() => createHandler({ ...env, ANTHROPIC_WORKSPACE_ID: "" }, keyless().aws), /ANTHROPIC_WORKSPACE_ID/);
-  assert.throws(() => createHandler({ ...env, ANTHROPIC_BASE_URL: "nope" }, keyless().aws), /ANTHROPIC_BASE_URL/);
+  for (const url of ["nope", "http://anthropic.test", "shttps://anthropic.test", "https2://anthropic.test"]) {
+    assert.throws(() => createHandler({ ...env, ANTHROPIC_BASE_URL: url }, keyless().aws), /ANTHROPIC_BASE_URL/);
+  }
 });
 
 test("an invalid environment fails at start-up", () => {

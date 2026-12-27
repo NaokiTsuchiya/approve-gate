@@ -189,7 +189,7 @@ EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm 
 | `ALLOWED_OWNERS` | 判定するリポジトリの owner（ユーザーか Organization の login）をカンマ区切りで書く。大文字小文字は区別しない。省略すると、App を入れたすべてのリポジトリを判定する |
 | `RULES_DIR` | 標準ルールの置き場（既定は作業ディレクトリの `rules`） |
 | `GITHUB_API_URL` | GitHub API の URL（既定 `https://api.github.com`。e2e で偽物に向ける） |
-| `ANTHROPIC_BASE_URL` | Anthropic API の URL（既定 `https://api.anthropic.com`。トークンの交換もここに送る。e2e で偽物に向ける） |
+| `ANTHROPIC_BASE_URL` | Anthropic API の URL（既定 `https://api.anthropic.com`。トークンの交換もここに送るので、`https` だけを受け付ける。e2e で偽物に向ける） |
 | `APPCONFIG_APPLICATION` / `APPCONFIG_ENVIRONMENT` / `APPCONFIG_PROFILE` | kill switch の feature flag を置く AppConfig のアプリケーション・環境・構成プロファイル（3 つそろえる。省略すると kill switch なし） |
 | `APPCONFIG_AGENT_URL` | AppConfig Agent の URL（既定 `http://localhost:2772`、Lambda extension の既定のポート） |
 
@@ -359,4 +359,4 @@ e2e の注意:
 - AWS は MiniStack（MIT）で再現する。Lambda は `LAMBDA_EXECUTOR=docker` と `LAMBDA_STRICT=1` で、AWS 公式の Node 26 のランタイムイメージのコンテナの中で動かす（既定の in-process 実行は、ランタイムに入っている AWS SDK がなく本番と違う）
 - 比べたもの（2026-12）: LocalStack は 2026 年 3 月以降のイメージに認証トークンが要り、それより前の 4.14.0 は `nodejs26.x` を受け付けない。AWS 公式の AWS Emulator（v1 系）は、Lambda の中で `node:events` の `once` が見つからずバンドルが読み込めず、関数から外へ HTTP も出せなかった
 
-GitHub の共通の応答は `e2e/wiremock/mappings/` に置き、PR ごとの応答はテストが WireMock の管理 API で足す。偽の Claude API（`fakes/server.ts`、`fakes/Dockerfile`）は `/v1/messages` を受け、`/_control/*`（`POST /reset`、`POST /scenarios`、`GET /requests`）で応答の筋書きを入れる。
+GitHub の共通の応答は `e2e/wiremock/mappings/` に置き、PR ごとの応答はテストが WireMock の管理 API で足す。偽の Claude API（`fakes/server.ts`、`fakes/Dockerfile`）は `/v1/oauth/token` と `/v1/messages` を受け、`/_control/*`（`POST /reset`、`POST /scenarios`、`GET /requests`、`GET /exchanges`、`GET /authorizations`）で応答の筋書きを入れ、受けた要求を読む。SDK は STS のトークンを `https` でしか送らないので、Lambda からは WireMock の HTTPS のポート（自己署名の証明書）を通して偽の Claude API に届かせる（`e2e/wiremock/mappings/anthropic.json`）。そのため e2e の Lambda だけ `NODE_TLS_REJECT_UNAUTHORIZED=0` で動かす。

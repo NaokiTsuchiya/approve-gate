@@ -22,7 +22,7 @@ const Config = z
     ANTHROPIC_ORGANIZATION_ID: z.string().min(1),
     ANTHROPIC_SERVICE_ACCOUNT_ID: z.string().min(1).optional(),
     ANTHROPIC_WORKSPACE_ID: z.string().min(1).optional(),
-    ANTHROPIC_BASE_URL: z.url().default(ANTHROPIC_API),
+    ANTHROPIC_BASE_URL: z.url({ protocol: /^https$/ }).default(ANTHROPIC_API),
     GITHUB_API_URL: z.url().default("https://api.github.com"),
     RULES_DIR: z.string().min(1).default("rules"),
     REVIEW_EFFORT: z.enum(["low", "medium", "high"]).default("medium"),

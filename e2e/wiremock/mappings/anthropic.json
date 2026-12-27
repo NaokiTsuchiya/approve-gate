@@ -1,0 +1,13 @@
+{
+  "mappings": [
+    {
+      "name": "Claude API over TLS",
+      "request": {
+        "urlPathPattern": "/v1/.*"
+      },
+      "response": {
+        "proxyBaseUrl": "http://anthropic:8080"
+      }
+    }
+  ]
+}
