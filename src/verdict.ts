@@ -65,6 +65,17 @@ export function humanOutcome(reason: string): Outcome {
   };
 }
 
+export function mergeGroupOutcome(): Outcome {
+  return {
+    verdict: "approve",
+    conclusion: "success",
+    title: "merge queue は判定しない",
+    summary:
+      "merge queue が作ったコミットなので判定していない。queue に入った PR は、それぞれの PR で判定を終えている。",
+    annotations: [],
+  };
+}
+
 export function observed(outcome: Outcome): Outcome {
   return {
     ...outcome,

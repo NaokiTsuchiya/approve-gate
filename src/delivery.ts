@@ -35,15 +35,27 @@ const REEVALUATE: readonly string[] = [
   "edited",
 ];
 
+const PullRequests = z.union([z.tuple([]), z.tuple([z.object({ number: z.number().int() })], z.unknown())]);
+
 const CheckRunDelivery = z.object({
   action: z.literal("rerequested"),
   installation: Installation,
   repository: Repository,
-  check_run: z.object({
-    name: z.literal(CHECK_NAME),
-    head_sha: z.string(),
-    pull_requests: z.tuple([z.object({ number: z.number().int() })], z.unknown()),
-  }),
+  check_run: z.object({ name: z.literal(CHECK_NAME), head_sha: z.string(), pull_requests: PullRequests }),
+});
+
+const CheckSuiteDelivery = z.object({
+  action: z.literal("rerequested"),
+  installation: Installation,
+  repository: Repository,
+  check_suite: z.object({ head_sha: z.string(), pull_requests: PullRequests }),
+});
+
+const MergeGroupDelivery = z.object({
+  action: z.literal("checks_requested"),
+  installation: Installation,
+  repository: Repository,
+  merge_group: z.object({ head_sha: z.string() }),
 });
 
 const WorkflowRunDelivery = z.object({
@@ -81,7 +93,7 @@ function unwrap(body: string): { event: unknown; payload: unknown } {
 
 function eventOf(event: unknown, payload: unknown): unknown {
   if (event !== undefined || !isObject(payload)) return event;
-  return ["check_run", "workflow_run"].find((key) => key in payload) ?? "pull_request";
+  return ["check_run", "check_suite", "workflow_run", "merge_group"].find((key) => key in payload) ?? "pull_request";
 }
 
 const Owned = z.object({ repository: Repository });
@@ -97,7 +109,39 @@ function carryFrom(action: string, headSha: string, before: string | undefined):
   return [];
 }
 
+export type Rerequest = Omit<Job, "number">;
+
+type Requested = Rerequest & { number: number | null };
+
+function rerequested(
+  installation: z.infer<typeof Installation>,
+  repository: z.infer<typeof Repository>,
+  checks: { head_sha: string; pull_requests: z.infer<typeof PullRequests> },
+): Requested {
+  return {
+    owner: repository.owner.login,
+    repo: repository.name,
+    number: checks.pull_requests[0]?.number ?? null,
+    installationId: installation.id,
+    headSha: checks.head_sha,
+    rerun: true,
+    carryFrom: [],
+  };
+}
+
 export function jobFromDelivery(body: string): Job | null {
+  const target = requestedFromDelivery(body);
+  return target === null || target.number === null ? null : { ...target, number: target.number };
+}
+
+export function rerequestWithoutPull(body: string): Rerequest | null {
+  const target = requestedFromDelivery(body);
+  if (target === null || target.number !== null) return null;
+  const { number: _, ...rerequest } = target;
+  return rerequest;
+}
+
+function requestedFromDelivery(body: string): Requested | null {
   const { event, payload } = unwrap(body);
   switch (eventOf(event, payload)) {
     case "pull_request": {
@@ -119,16 +163,12 @@ export function jobFromDelivery(body: string): Job | null {
     case "check_run": {
       const parsed = CheckRunDelivery.safeParse(payload);
       if (!parsed.success) return null;
-      const { installation, repository, check_run } = parsed.data;
-      return {
-        owner: repository.owner.login,
-        repo: repository.name,
-        number: check_run.pull_requests[0].number,
-        installationId: installation.id,
-        headSha: check_run.head_sha,
-        rerun: true,
-        carryFrom: [],
-      };
+      return rerequested(parsed.data.installation, parsed.data.repository, parsed.data.check_run);
+    }
+    case "check_suite": {
+      const parsed = CheckSuiteDelivery.safeParse(payload);
+      if (!parsed.success) return null;
+      return rerequested(parsed.data.installation, parsed.data.repository, parsed.data.check_suite);
     }
     case "workflow_run": {
       const parsed = WorkflowRunDelivery.safeParse(payload);
@@ -148,6 +188,27 @@ export function jobFromDelivery(body: string): Job | null {
     default:
       return null;
   }
+}
+
+export interface MergeGroup {
+  owner: string;
+  repo: string;
+  installationId: number;
+  headSha: string;
+}
+
+export function mergeGroupFromDelivery(body: string): MergeGroup | null {
+  const { event, payload } = unwrap(body);
+  if (eventOf(event, payload) !== "merge_group") return null;
+  const parsed = MergeGroupDelivery.safeParse(payload);
+  if (!parsed.success) return null;
+  const { installation, repository, merge_group } = parsed.data;
+  return {
+    owner: repository.owner.login,
+    repo: repository.name,
+    installationId: installation.id,
+    headSha: merge_group.head_sha,
+  };
 }
 
 const MergedDelivery = z.object({
@@ -192,6 +253,8 @@ export interface CheckRun {
   conclusion?: string | null;
   summary?: string | null;
 }
+
+export const MERGE_GROUP_ID = "merge-group";
 
 export function checkIds(pr: { number: number; base: { ref: string } }): { started: string; judged: string } {
   const key = `${pr.number}:${pr.base.ref}`;

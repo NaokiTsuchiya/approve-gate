@@ -20,9 +20,9 @@ flowchart TD
   L -->|check run とコメントを書く| GH
 ```
 
-1. PR が開かれる、push される、draft に戻される、base ブランチが付け替えられる、`approve-gate` で始まるラベルが付け外しされる、approve-gate の check run が Re-run される、または CI の workflow が終わると、GitHub App の webhook が EventBridge に届く
+1. PR が開かれる、push される、draft に戻される、base ブランチが付け替えられる、`approve-gate` で始まるラベルが付け外しされる、approve-gate の check run が Re-run される（「Re-run all checks」を含む）、または CI の workflow が終わると、GitHub App の webhook が EventBridge に届く
 2. EventBridge が webhook の署名を検証し、subscriber で SQS に流す
-3. Lambda が SQS から受け取り、次の場合は判定しない
+3. Lambda が SQS から受け取る。配信に PR が入っていない Re-run（fork の PR）は、そのコミットを head にする open な PR を探す。次の場合は判定しない
    - PR が閉じている
    - CI の完了で、それを待っている check run も、その CI の結果を使った判定もない
    - そのコミットがもう PR の最新でない（後から新しい push のイベントが来る）
@@ -89,6 +89,12 @@ check run は PR ではなくコミットに付き、required check はそのコ
 
 approve は、同じコミットの判定し直し（Re-run・ラベル・draft への切り替え）で結論が変わっても残る。ruleset が push で approve を外さない設定なら、古いコミットへの approve も残る。そのため、承認でない判定（人に委ねる・エラー・observe・draft・kill switch）のたびに、PR のレビューから gate の approve（マーカー付きの本文で、Bot が付けた `APPROVED`）を探して dismiss する。判定を書いた直後に落ちると approve が残るので、判定済みとして飛ばす配信でも、最新の check run が合格でなければ dismiss する。dismiss に失敗しても check run は `action_required` のままなので、gate の check を required にしていればマージは止まる。
 
+### merge queue
+
+merge queue は、queue に入った PR をまとめたコミットを作り、required check をそのコミットでもう一度求める（`merge_group` の `checks_requested`）。gate はこのコミットを判定せず、`external_id` を `merge-group` にした `success` の check run を付ける。queue に入れるのは required check を満たした PR だけなので、中身はそれぞれの PR で判定を終えている。
+
+check run はコミットに付くので、このコミットを head にする PR を開くと、その PR の required check も通って見える。開いた配信が届けば、`external_id` が判定済みの印でないので判定し直す。配信が再送されたときに PR の判定を上書きしないよう、open な PR の head になっているコミットには付けない。
+
 ### 人の側から止める
 
 | 手段 | 範囲 | 効果 |
@@ -127,7 +133,8 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 |---|---|
 | `verdict` | 判定 1 件。エラーで人に委ねたときも出す（`error` のログとは別に、check run を閉じた後に 1 件）。`repository`・`number`・`headSha`・`rerun`・`switch`・`mode`・`verdict`・`conclusion`・`reasons`（人に委ねた理由の種類。下の表）・`rules`（当たったルールの id）・`cleared`（Claude が確かめて、反していないと返したルールの id）・`configSha`（設定を読んだ base ブランチのコミット）・`inheritedFrom`（判定を引き継いだ元のコミット。引き継いでいなければ null。引き継いだときは `rules` と `cleared` が空になる）・`model`（応答したモデル。Claude を呼んでいなければ null）・`effort`・`version`（gate のバージョン）・`author`・`authorType`・`fork`・`costUsd`・`inputTokens`・`outputTokens`・`cacheReadTokens`・`cacheWriteTokens`（Claude の応答が返したトークン数。呼んでいなければ 0）・`durationMs`。エラーのときは、`mode` が null、`switch` は読めていなければ null、費用とトークン数は 0 になる |
 | `skipped` | 判定しなかった理由（`closed`・`superseded`・`already-reviewed`・`ci-unused`） |
-| `ignored` | `ALLOWED_OWNERS` にない owner のリポジトリからの配信なので、何もしなかった。`owner` はその login |
+| `ignored` | 何もしなかった配信。`reason` は、`owner-not-allowed`（`ALLOWED_OWNERS` にない owner のリポジトリ。`owner` はその login）、`no-pull-request`（PR の入っていない Re-run で、そのコミットを head にする open な PR がない）、`merge-group-is-pull-head`（merge queue のコミットが open な PR の head でもある。`pulls` はその PR） |
+| `merge-group` | merge queue のコミットに、判定せずに `success` の check run を付けた |
 | `waiting` | CI の完了を待つので、check run を実行中のまま残した。`workflow` は待っている workflow |
 | `stale` | 判定の間に PR が変わったので、approve・dismiss・コメントをしなかった。`reason` は `head`・`base`・`closed` |
 | `retry` | 一時的な失敗なので SQS の再試行に回した。`receiveCount` はその配信の受信回数 |

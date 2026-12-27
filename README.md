@@ -202,7 +202,7 @@ Lambda と SQS は次の設定を前提にする。
 | イベントソースマッピングの `FunctionResponseTypes` | `ReportBatchItemFailures` | 失敗したレコードだけを SQS に返す |
 | SQS の `maxReceiveCount`（DLQ へ送るまでの受信回数） | 5 を勧める（3 以上） | 一時的な失敗は 3 回目の受信で諦めて、人に委ねて check run を閉じる。3 より小さいと、閉じる前に DLQ へ行き、check run が実行中のまま残る |
 | SQS の可視性タイムアウト | Lambda のタイムアウトの 6 倍 | 再試行までの待ち時間になる |
-| 同じ PR の配信の処理 | 直列（FIFO キューで、同じ PR の配信を同じメッセージグループにするか、全体を 1 つのグループにする） | 並行に処理すると、古い状態を見た判定が、新しい判定の check run と approve を上書きする（[docs/formal.md](docs/formal.md)） |
+| 同じ PR の配信の処理 | 直列（FIFO キューで、同じ PR の配信を同じメッセージグループにするか、全体を 1 つのグループにする。fork の PR の Re-run は配信に PR の番号が入らないので、PR ごとに分けるなら、この配信を同じリポジトリのどの PR の配信とも並行に処理しないグループの分け方にする） | 並行に処理すると、古い状態を見た判定が、新しい判定の check run と approve を上書きする（[docs/formal.md](docs/formal.md)） |
 
 GitHub や Claude API の一時的な失敗（5xx・429・接続の失敗・タイムアウト）は、check run を実行中のまま SQS の再試行に回す。クレジット切れのように待っても直らない失敗は、すぐに人に委ねる。分け方は [docs/architecture.md](docs/architecture.md#エラーのとき)。
 
@@ -216,7 +216,11 @@ push されても判定の入力が変わっていなければ、Claude を呼�
 
 配信が届かずに check run が付かないときは、`approve-gate` で始まるラベルを付けて外すと判定し直す。
 
-App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss、open な PR の一覧、PR のラベルの履歴)、Contents (read)、Actions (read、`ci-result` のルールで run と job を読む)。購読するイベント: Pull request、Check run、Workflow run（`ci-result` のルールを使うとき。配信のメッセージグループは `workflow_run.pull_requests` の PR に合わせる）。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`・base ブランチを付け替えた `edited`（タイトルや本文だけの `edited` では判定しない）。マージされた `closed` はログに残すだけ。
+App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss、open な PR の一覧、PR のラベルの履歴)、Contents (read)、Actions (read、`ci-result` のルールで run と job を読む)。購読するイベント: Pull request、Check run、Check suite（PR の「Re-run all checks」）、Workflow run（`ci-result` のルールを使うとき。配信のメッセージグループは `workflow_run.pull_requests` の PR に合わせる）、Merge group（merge queue を使うとき）。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`・base ブランチを付け替えた `edited`（タイトルや本文だけの `edited` では判定しない）。マージされた `closed` はログに残すだけ。
+
+Re-run は、approve-gate の check run の「Re-run」でも、PR の「Re-run all checks」でも判定し直す。fork の PR では、GitHub が配信に PR を入れないので、そのコミットを head にする open な PR を探して判定する。見つからなければ何もしない（ログに `ignored`）。
+
+merge queue が作るコミット（`merge_group` の `checks_requested`）には、判定せずに `success` の check run を付ける。queue に入った PR は、それぞれの PR で判定を終えているため。kill switch が入っていても付ける。これがないと、approve-gate を required にしたリポジトリで queue が進まない。そのコミットが open な PR の head でもあるときは付けない（PR の判定を上書きしないため）。
 
 ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`waiting`・`skipped`・`ignored`・`error`・`retry`・`stale`・`dismissed`・`merged`・`secret-reloaded` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
 

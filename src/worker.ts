@@ -6,9 +6,14 @@ import {
   jobFromDelivery,
   judgedId,
   latestCheck,
+  MERGE_GROUP_ID,
+  type MergeGroup,
   mergedFromDelivery,
+  mergeGroupFromDelivery,
   movedSince,
   ownerFromDelivery,
+  type Rerequest,
+  rerequestWithoutPull,
   resumableCheck,
   type Skip,
   skipReason,
@@ -23,6 +28,7 @@ import {
   COMMENT_MARKER,
   commentBody,
   humanOutcome,
+  mergeGroupOutcome,
   type Outcome,
   observed,
   shouldComment,
@@ -65,7 +71,7 @@ export interface WorkerDeps {
   model: string;
   effort: string;
   version: string;
-  github(job: Job): Promise<GitHubClient>;
+  github(target: Pick<Job, "owner" | "repo" | "installationId">): Promise<GitHubClient>;
   review(rules: Rule[], pr: PullRequestContext, deadline: number): Promise<ReviewResult>;
   standardRules: GateDeps["standardRules"];
   gateSwitch(repository: string): Promise<Switch>;
@@ -263,6 +269,32 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
   }
 }
 
+async function pullOf(rerequest: Rerequest, messageId: string, deps: WorkerDeps): Promise<Job | null> {
+  const github = await deps.github(rerequest);
+  const [number] = await github.pullsWithHead(rerequest.headSha);
+  if (number !== undefined) return { ...rerequest, number };
+  const repository = `${rerequest.owner}/${rerequest.repo}`;
+  deps.log({ event: "ignored", messageId, repository, headSha: rerequest.headSha, reason: "no-pull-request" });
+  return null;
+}
+
+async function passMergeGroup(group: MergeGroup, deps: WorkerDeps): Promise<void> {
+  const at = { repository: `${group.owner}/${group.repo}`, headSha: group.headSha };
+  const github = await deps.github(group);
+  const pulls = await github.pullsWithHead(group.headSha);
+  if (pulls.length > 0) {
+    deps.log({ event: "ignored", ...at, reason: "merge-group-is-pull-head", pulls });
+    return;
+  }
+  const latest = latestCheck(await github.checks(CHECK_NAME, group.headSha, deps.appId));
+  const ours = latest?.external_id === MERGE_GROUP_ID ? latest : null;
+  if (ours?.status !== "completed") {
+    const id = ours?.id ?? (await github.startCheck(CHECK_NAME, group.headSha, MERGE_GROUP_ID));
+    await github.finishCheck(id, mergeGroupOutcome(), null);
+  }
+  deps.log({ event: "merge-group", ...at });
+}
+
 export async function processRecords(records: SqsRecord[], deps: WorkerDeps, deadline: number): Promise<string[]> {
   const failed: string[] = [];
   for (const [index, record] of records.entries()) {
@@ -279,7 +311,10 @@ export async function processRecords(records: SqsRecord[], deps: WorkerDeps, dea
       }
       const merged = mergedFromDelivery(record.body);
       if (merged) deps.log({ event: "merged", ...merged });
-      const job = jobFromDelivery(record.body);
+      const group = mergeGroupFromDelivery(record.body);
+      if (group) await passMergeGroup(group, deps);
+      const rerequest = rerequestWithoutPull(record.body);
+      const job = rerequest ? await pullOf(rerequest, record.messageId, deps) : jobFromDelivery(record.body);
       const receiveCount = Number(record.attributes?.ApproximateReceiveCount ?? 1);
       if (job) await processJob(job, deps, { receiveCount, deadline });
     } catch (error) {

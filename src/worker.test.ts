@@ -62,6 +62,8 @@ function setup(options: FakeOptions = {}) {
   const deadlines: number[] = [];
   const asked: string[] = [];
   const ciAsked: string[] = [];
+  const targets: unknown[] = [];
+  const startedOn: string[] = [];
   let pulls = 0;
   const github: GitHubClient = {
     pull: async () => ({
@@ -96,8 +98,9 @@ function setup(options: FakeOptions = {}) {
       ciAsked.push(`job ${jobId}`);
       return options.annotations ?? [];
     },
-    startCheck: async (_name, _headSha, externalId) => {
+    startCheck: async (_name, headSha, externalId) => {
       events.push("start");
+      startedOn.push(headSha);
       started.push(externalId);
       return 5;
     },
@@ -133,7 +136,10 @@ function setup(options: FakeOptions = {}) {
     model: "claude-test",
     effort: "medium",
     version: "v1",
-    github: async () => github,
+    github: async (target) => {
+      targets.push(target);
+      return github;
+    },
     review: async (_rules, context, deadline) => {
       deadlines.push(deadline);
       reviewed.push(context.repository);
@@ -170,6 +176,8 @@ function setup(options: FakeOptions = {}) {
     deadlines,
     asked,
     ciAsked,
+    targets,
+    startedOn,
   };
 }
 
@@ -786,6 +794,131 @@ test("merged PRs are logged with the PR they revert, without calling GitHub", as
   assert.deepEqual(await processRecords([merged(2, "Reverts o/r#1")], deps), []);
   assert.deepEqual(events, []);
   assert.deepEqual(logs, [{ event: "merged", repository: "o/r", number: 2, mergeCommitSha: "c2", revertOf: 1 }]);
+});
+
+const rerequested = (checks: Record<string, unknown>) => ({
+  messageId: "m1",
+  body: JSON.stringify({
+    action: "rerequested",
+    repository: { name: "r", owner: { login: "o" } },
+    installation: { id: 7 },
+    ...checks,
+  }),
+});
+
+test("a re-run from a fork is judged for the open PR whose head is that commit", async () => {
+  for (const checks of [
+    { check_run: { name: "approve-gate", head_sha: "head", pull_requests: [] } },
+    { check_suite: { head_sha: "head", pull_requests: [] } },
+  ]) {
+    const { deps, logs, events, targets } = setup({ pullsWithHead: [1, 9], checks: [judged] });
+    assert.deepEqual(await processRecords([rerequested(checks)], deps), []);
+    const rerequest = { owner: "o", repo: "r", installationId: 7, headSha: "head", rerun: true, carryFrom: [] };
+    assert.deepEqual(targets, [rerequest, { ...rerequest, number: 1 }]);
+    assert.deepEqual(events.slice(0, 2), ["start", "finish"]);
+    const verdict = logs.find((entry) => entry.event === "verdict");
+    assert.equal(verdict?.number, 1);
+    assert.equal(verdict?.rerun, true);
+  }
+});
+
+test("a re-run for a commit that no open PR has as its head is ignored", async () => {
+  const { deps, logs, events } = setup({ pullsWithHead: [] });
+  const record = rerequested({ check_suite: { head_sha: "gone", pull_requests: [] } });
+  assert.deepEqual(await processRecords([record], deps), []);
+  assert.deepEqual(events, []);
+  assert.deepEqual(logs, [
+    { event: "ignored", messageId: "m1", repository: "o/r", headSha: "gone", reason: "no-pull-request" },
+  ]);
+});
+
+test("a re-run that names its PR is not looked up", async () => {
+  const { deps, targets, logs } = setup({ pullsWithHead: [1, 9] });
+  const record = rerequested({ check_suite: { head_sha: "head", pull_requests: [{ number: 1 }] } });
+  assert.deepEqual(await processRecords([record], deps), []);
+  assert.equal(targets.length, 1);
+  assert.equal(logs.find((entry) => entry.event === "verdict")?.number, 1);
+});
+
+const mergeGroup = {
+  messageId: "m1",
+  body: JSON.stringify({
+    action: "checks_requested",
+    repository: { name: "r", owner: { login: "o" } },
+    installation: { id: 7 },
+    merge_group: { head_sha: "queue" },
+  }),
+};
+
+test("a merge group passes without being judged", async () => {
+  const { deps, logs, events, finished, finishedAs, started, startedOn, targets, reviewed, asked } = setup({
+    pullsWithHead: [],
+    gateSwitch: async () => assert.fail("the switch is not read"),
+  });
+  assert.deepEqual(await processRecords([mergeGroup], deps), []);
+  assert.deepEqual(targets, [{ owner: "o", repo: "r", installationId: 7, headSha: "queue" }]);
+  assert.deepEqual(events, ["start", "finish"]);
+  assert.deepEqual(asked, ["queue"]);
+  assert.deepEqual(started, ["merge-group"]);
+  assert.deepEqual(startedOn, ["queue"]);
+  assert.deepEqual(finishedAs, [{ id: 5, externalId: null }]);
+  assert.deepEqual(finished, [
+    {
+      verdict: "approve",
+      conclusion: "success",
+      title: "merge queue は判定しない",
+      summary:
+        "merge queue が作ったコミットなので判定していない。queue に入った PR は、それぞれの PR で判定を終えている。",
+      annotations: [],
+    },
+  ]);
+  assert.deepEqual(reviewed, []);
+  assert.deepEqual(logs, [{ event: "merge-group", repository: "o/r", headSha: "queue" }]);
+});
+
+test("a merge group whose commit is the head of an open PR is not passed", async () => {
+  const { deps, logs, events, asked } = setup({ pullsWithHead: [3] });
+  assert.deepEqual(await processRecords([mergeGroup], deps), []);
+  assert.deepEqual(events, []);
+  assert.deepEqual(asked, []);
+  assert.deepEqual(logs, [
+    { event: "ignored", repository: "o/r", headSha: "queue", reason: "merge-group-is-pull-head", pulls: [3] },
+  ]);
+});
+
+test("a merge group delivered again keeps its check run, and one left open is closed", async () => {
+  const passed: CheckRun = { id: 8, status: "completed", external_id: "merge-group", conclusion: "success" };
+  const again = setup({ pullsWithHead: [], checks: [passed] });
+  assert.deepEqual(await processRecords([mergeGroup], again.deps), []);
+  assert.deepEqual(again.events, []);
+  assert.deepEqual(again.logs, [{ event: "merge-group", repository: "o/r", headSha: "queue" }]);
+
+  const open = setup({ pullsWithHead: [], checks: [{ ...passed, status: "in_progress", conclusion: null }] });
+  assert.deepEqual(await processRecords([mergeGroup], open.deps), []);
+  assert.deepEqual(open.events, ["finish"]);
+  assert.deepEqual(open.finishedAs, [{ id: 8, externalId: null }]);
+
+  const other = setup({
+    pullsWithHead: [],
+    checks: [passed, { id: 12, status: "completed", external_id: "judged:1:main", conclusion: "action_required" }],
+  });
+  assert.deepEqual(await processRecords([mergeGroup], other.deps), []);
+  assert.deepEqual(other.events, ["start", "finish"]);
+  assert.deepEqual(other.finishedAs, [{ id: 5, externalId: null }]);
+
+  const started = setup({
+    pullsWithHead: [],
+    checks: [{ id: 12, status: "in_progress", external_id: "started:1:main", conclusion: null }],
+  });
+  assert.deepEqual(await processRecords([mergeGroup], started.deps), []);
+  assert.deepEqual(started.events, ["start", "finish"]);
+});
+
+test("a merge group from an owner outside the allowlist is ignored", async () => {
+  const { deps, events, logs } = setup({ pullsWithHead: [], allowedOwners: ["someone"] });
+  assert.deepEqual(await processRecords([mergeGroup], deps), []);
+  assert.deepEqual(events, []);
+  assert.equal(logs[0]?.reason, "owner-not-allowed");
 });
 
 test("a delivery that fails is logged with its message id", async () => {
