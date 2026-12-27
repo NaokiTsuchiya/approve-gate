@@ -10,7 +10,8 @@ flowchart TD
   subgraph AWS
     EB["EventBridge Webhook Events<br/>署名を検証して受け取る"] -->|subscriber| SQS["SQS<br/>受信と処理を切り離す"]
     SQS --> L["Lambda（このリポジトリ）"]
-    SSM["SSM Parameter Store<br/>API キー・App の秘密鍵"] -.-> L
+    KMS["KMS<br/>App の秘密鍵で JWT に署名"] -.-> L
+    STS["STS<br/>実行ロールを示すトークン"] -.-> L
     AC["AppConfig<br/>kill switch の feature flag"] -.->|Lambda extension| L
     L -.->|構造化ログ| CW["CloudWatch Logs"]
   end
@@ -122,7 +123,9 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 | SQS | Claude の判定には数十秒かかるので、受信と処理を切り離す。同じ PR の配信は 1 件ずつ順に渡す（並行に処理すると、古い状態を見た判定が新しい判定を上書きする） |
 | Lambda | gate 本体。同時実行数に上限をかけ、Claude API を並列で叩きすぎないようにする |
 | 定期実行（任意） | 同じ Lambda を `{"task": "redeliver"}` で 1 時間ごとに起動し、GitHub から届かなかった webhook を再配信させる |
-| SSM Parameter Store | Anthropic の API キーと App の秘密鍵 |
+| KMS | App の秘密鍵を持ち、App の JWT に署名する。鍵は取り出せない |
+| STS | 実行ロールであることを示すトークンを発行する。gate はこれを Anthropic の短命なアクセストークンに交換する（Workload Identity Federation） |
+| SSM Parameter Store（任意） | KMS や federation を使わない場合に、App の秘密鍵と Anthropic の API キーを置く |
 
 利用額を数える置き場は持たない。上限は Anthropic 側（前払いのクレジットと、Console のワークスペースの上限）で決める。上限を超えると API がエラーを返し、gate は「人に委ねる」にする。上限を超えても PR は素通りしない。
 
@@ -209,7 +212,8 @@ Claude の応答を待つ間に push されると、古いコミットのジョ�
 
 | ファイル | 内容 |
 |---|---|
-| `src/handler.ts` | Lambda の入口。SSM・GitHub App・Anthropic の client をつないで `worker.ts` に渡す。定期実行のイベントは `redeliver.ts` に渡す |
+| `src/handler.ts`・`src/lambda.ts` | Lambda の入口。環境変数を検証し、AWS・GitHub App・Anthropic の client をつないで `worker.ts` に渡す。定期実行のイベントは `redeliver.ts` に渡す |
+| `src/credentials.ts` | 秘密値を持たない認証。KMS に署名させて App の JWT を作る。STS のトークンを Anthropic のアクセストークンに交換する |
 | `src/worker.ts` | 1 件の配信の処理。スキップの判定、check run とコメントの書き込み、エラーのときの扱い（再試行に回すか、人に委ねるか） |
 | `src/errors.ts` | 待てば直る見込みのある失敗（`TransientError`） |
 | `src/redeliver.ts` | 届かなかった webhook の配信を探して、GitHub に再配信させる |

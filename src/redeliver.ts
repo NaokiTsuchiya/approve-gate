@@ -1,4 +1,3 @@
-import { createAppAuth } from "@octokit/auth-app";
 import { request } from "@octokit/request";
 
 export const LOOKBACK_MS = 3 * 60 * 60 * 1000;
@@ -22,14 +21,8 @@ export function nextCursor(link: string | undefined): string | null {
   return next === undefined ? null : new URL(next).searchParams.get("cursor");
 }
 
-export async function hookApi(
-  appId: number,
-  privateKey: string,
-  baseUrl: string,
-  timeoutMs = REQUEST_TIMEOUT_MS,
-): Promise<HookApi> {
-  const { token } = await createAppAuth({ appId, privateKey })({ type: "app" });
-  const api = request.defaults({ baseUrl, headers: { authorization: `Bearer ${token}` } });
+export function hookApi(appJwt: string, baseUrl: string, timeoutMs = REQUEST_TIMEOUT_MS): HookApi {
+  const api = request.defaults({ baseUrl, headers: { authorization: `Bearer ${appJwt}` } });
   const signal = () => AbortSignal.timeout(timeoutMs);
   return {
     async page(cursor) {

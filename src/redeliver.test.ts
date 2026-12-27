@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
 import { withFakes } from "../fakes/msw.ts";
 import { type HookApi, type HookDelivery, hookApi, nextCursor, redeliverFailed, undelivered } from "./redeliver.ts";
@@ -107,16 +106,12 @@ test("a redelivery that fails is logged and does not stop the others", async () 
   ]);
 });
 
-const { privateKey } = generateKeyPairSync("rsa", {
-  modulusLength: 2048,
-  privateKeyEncoding: { type: "pkcs8", format: "pem" },
-  publicKeyEncoding: { type: "spki", format: "pem" },
-});
+const APP_JWT = "header.claims.signature";
 
 test("deliveries are listed 100 at a time as the App, following the cursor", () =>
   withFakes(async ({ github }) => {
     for (let n = 0; n < 101; n++) github.addHookDelivery({ guid: `g${n}`, delivered_at: at(n), status: "Failed" });
-    const api = await hookApi(42, privateKey, "https://api.github.com");
+    const api = hookApi(APP_JWT, "https://api.github.com");
     const first = await api.page(null);
     assert.equal(first.deliveries.length, 100);
     assert.deepEqual(first.deliveries[0], {
@@ -144,7 +139,7 @@ test("deliveries are listed 100 at a time as the App, following the cursor", () 
 test("a redelivery asks GitHub for a new attempt of that delivery", () =>
   withFakes(async ({ github }) => {
     const lost = github.addHookDelivery({ guid: "lost", status: "Failed", event: "check_run", action: "rerequested" });
-    const api = await hookApi(42, privateKey, "https://api.github.com");
+    const api = hookApi(APP_JWT, "https://api.github.com");
     await api.redeliver(lost.id);
     assert.deepEqual(
       github.requests.map((request) => `${request.method} ${request.path}`),
@@ -163,13 +158,13 @@ test("a redelivery asks GitHub for a new attempt of that delivery", () =>
 test("a request that GitHub does not answer in time is given up", () =>
   withFakes(async ({ github }) => {
     const lost = github.addHookDelivery({ guid: "lost", status: "Failed" });
-    const hurried = await hookApi(42, privateKey, "https://api.github.com", 20);
+    const hurried = hookApi(APP_JWT, "https://api.github.com", 20);
     github.stallNext(/^GET \/app\/hook\/deliveries$/, 300);
     await assert.rejects(hurried.page(null), /TimeoutError|aborted/i);
     github.stallNext(/^POST \/app\/hook\/deliveries/, 300);
     await assert.rejects(hurried.redeliver(lost.id), /TimeoutError|aborted/i);
 
-    const patient = await hookApi(42, privateKey, "https://api.github.com");
+    const patient = hookApi(APP_JWT, "https://api.github.com");
     github.stallNext(/^GET \/app\/hook\/deliveries$/, 20);
     assert.equal((await patient.page(null)).deliveries.length, 1);
     github.stallNext(/^POST \/app\/hook\/deliveries/, 20);
