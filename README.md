@@ -191,7 +191,7 @@ EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm 
 | `APPCONFIG_APPLICATION` / `APPCONFIG_ENVIRONMENT` / `APPCONFIG_PROFILE` | kill switch の feature flag を置く AppConfig のアプリケーション・環境・構成プロファイル（3 つそろえる。省略すると kill switch なし） |
 | `APPCONFIG_AGENT_URL` | AppConfig Agent の URL（既定 `http://localhost:2772`、Lambda extension の既定のポート） |
 
-環境変数は起動時に検証し、不正なら Lambda の初期化で落ちる。標準ルール（`RULES_DIR` の `standard`）が無い、空、または locked のルールを 1 つも持たないときも、初期化で落ちる（ルールなしですべての PR を承認しないため）。判定のときに有効なルールが 1 つもなければ、人に委ねる。SSM の値が空なら、空の秘密値として使わずにエラーにする。SSM の秘密値は一度読んだら持ち続け、GitHub か Claude API が 401 を返したときだけ読み直す。値が変わっていれば新しい値でやり直すので、鍵を入れ替えた後に Lambda を再起動しなくてよい。
+環境変数は起動時に検証し、不正なら Lambda の初期化で落ちる。標準ルール（`RULES_DIR` の `standard`）が無い、空、または locked のルールを 1 つも持たないときも、初期化で落ちる（ルールなしですべての PR を承認しないため）。判定のときに有効なルールが 1 つもなければ、人に委ねる。SSM の値が空なら、空の秘密値として使わずにエラーにする。
 
 Lambda と SQS は次の設定を前提にする。
 
@@ -222,7 +222,7 @@ Re-run は、approve-gate の check run の「Re-run」でも、PR の「Re-run 
 
 merge queue が作るコミット（`merge_group` の `checks_requested`）には、判定せずに `success` の check run を付ける。queue に入った PR は、それぞれの PR で判定を終えているため。kill switch が入っていても付ける。これがないと、approve-gate を required にしたリポジトリで queue が進まない。そのコミットが open な PR の head でもあるときは付けない（PR の判定を上書きしないため）。
 
-ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`waiting`・`skipped`・`ignored`・`error`・`retry`・`stale`・`dismissed`・`merged`・`secret-reloaded`・`redelivered` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
+ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`waiting`・`skipped`・`ignored`・`error`・`retry`・`stale`・`dismissed`・`merged`・`redelivered` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
 
 ### 届かなかった webhook の再配信
 

@@ -59,7 +59,6 @@ function withRules(review: FakeReview, params: Anthropic.MessageCreateParams): F
 
 export class FakeAnthropic {
   readonly requests: Anthropic.MessageCreateParams[] = [];
-  readonly apiKeys: (string | null)[] = [];
   private readonly queue: Scenario[] = [];
 
   enqueue(...scenarios: Scenario[]): void {
@@ -76,8 +75,6 @@ export class FakeAnthropic {
     }
     const params = (await request.json()) as Anthropic.MessageCreateParams;
     this.requests.push(params);
-    const bearer = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? null;
-    this.apiKeys.push(request.headers.get("x-api-key") ?? bearer);
     const scenario = this.queue.shift() ?? { kind: "review", review: cleanReview };
     switch (scenario.kind) {
       case "review":

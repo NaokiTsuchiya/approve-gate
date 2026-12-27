@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createVerify, generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -148,76 +148,6 @@ test("a failed SSM read fails the record and is retried on the next delivery", (
     assert.deepEqual(asked, ["/gate/key", "/gate/key", "/gate/anthropic"]);
   }));
 
-function rotating(values: Record<string, string[]>) {
-  const asked: string[] = [];
-  const ssm: ParameterStore = {
-    async send(command: GetParameterCommand) {
-      const name = String(command.input.Name);
-      asked.push(name);
-      const queue = values[name] ?? [];
-      return { Parameter: { Value: queue.length > 1 ? queue.shift() : queue[0] } };
-    },
-  };
-  return { ssm, asked };
-}
-
-test("a rotated Anthropic API key is read again when Claude answers 401", () =>
-  withFakes(async ({ github, anthropic }) => {
-    addPullRequest(github);
-    const { ssm, asked } = rotating({ "/gate/key": [privateKey], "/gate/anthropic": ["sk-old", "sk-new"] });
-    const logs: Record<string, unknown>[] = [];
-    const handler = createHandler(env, ssm, (entry) => logs.push(entry));
-    anthropic.enqueue({ kind: "error", status: 401, type: "authentication_error", message: "invalid x-api-key" });
-
-    assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), { batchItemFailures: [] });
-    assert.deepEqual(anthropic.apiKeys, ["sk-old", "sk-new"]);
-    assert.equal(github.checkRuns[0]?.conclusion, "success");
-    assert.deepEqual(logs[0], { event: "secret-reloaded", parameter: "/gate/anthropic" });
-    assert.deepEqual(asked, ["/gate/key", "/gate/anthropic", "/gate/anthropic"]);
-  }));
-
-test("a 401 from Claude with an unchanged API key hands the PR to a human", () =>
-  withFakes(async ({ github, anthropic }) => {
-    addPullRequest(github);
-    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
-    const handler = createHandler(env, ssm, () => {});
-    anthropic.enqueue({ kind: "error", status: 401, type: "authentication_error", message: "invalid x-api-key" });
-
-    assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), { batchItemFailures: [] });
-    assert.deepEqual(anthropic.apiKeys, ["sk-test"]);
-    assert.equal(github.checkRuns[0]?.conclusion, "action_required");
-    assert.match(github.checkRuns[0]?.output?.summary ?? "", /invalid x-api-key/);
-  }));
-
-test("a rotated App private key is read again when GitHub refuses the token request", () =>
-  withFakes(async ({ github }) => {
-    addPullRequest(github);
-    const rotated = generateKeyPairSync("rsa", {
-      modulusLength: 2048,
-      privateKeyEncoding: { type: "pkcs8", format: "pem" },
-      publicKeyEncoding: { type: "spki", format: "pem" },
-    });
-    const { ssm, asked } = rotating({ "/gate/key": [privateKey, rotated.privateKey], "/gate/anthropic": ["sk-test"] });
-    const logs: Record<string, unknown>[] = [];
-    const handler = createHandler(env, ssm, (entry) => logs.push(entry));
-    github.failNext(/^POST \/app\/installations\/7\/access_tokens$/, 401);
-
-    assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), { batchItemFailures: [] });
-    assert.deepEqual(logs[0], { event: "secret-reloaded", parameter: "/gate/key" });
-    assert.deepEqual(asked, ["/gate/key", "/gate/key", "/gate/anthropic"]);
-    assert.equal(github.checkRuns[0]?.conclusion, "success");
-    const signedBy = github.requests
-      .filter((request) => request.path === "/app/installations/7/access_tokens")
-      .map((request) => {
-        const [header, payload, signature] = String(request.authorization)
-          .replace(/^bearer /i, "")
-          .split(".");
-        const verifier = createVerify("RSA-SHA256").update(`${header}.${payload}`);
-        return verifier.verify(rotated.publicKey, String(signature), "base64url") ? "rotated" : "first";
-      });
-    assert.deepEqual(signedBy, ["first", "rotated"]);
-  }));
-
 const redeliver = { task: "redeliver" } as const;
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60 * 1000).toISOString();
 
@@ -248,17 +178,6 @@ test("the scheduled task uses the configured GitHub API URL", () =>
     const lost = github.addHookDelivery({ guid: "lost", status: "Failed" });
     assert.deepEqual((await handler(redeliver, context)).redelivered, [lost.id]);
     assert.deepEqual(ghesPaths, ["/app/hook/deliveries", `/app/hook/deliveries/${lost.id}/attempts`]);
-  }));
-
-test("the scheduled task reads a rotated App private key again when GitHub refuses it", () =>
-  withFakes(async ({ github }) => {
-    const { ssm, asked } = rotating({ "/gate/key": [privateKey, privateKey.replace("PRIVATE KEY", "PRIVATE  KEY")] });
-    const logs: Record<string, unknown>[] = [];
-    const handler = createHandler(env, ssm, (entry) => logs.push(entry));
-    github.failNext(/^GET \/app\/hook\/deliveries$/, 401);
-    assert.deepEqual(await handler(redeliver, context), { seen: 0, redelivered: [], failed: [] });
-    assert.deepEqual(asked, ["/gate/key", "/gate/key"]);
-    assert.deepEqual(logs[0], { event: "secret-reloaded", parameter: "/gate/key" });
   }));
 
 test("an event that is neither SQS records nor a known task is an error", async () => {
