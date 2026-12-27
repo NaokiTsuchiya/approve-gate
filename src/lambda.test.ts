@@ -218,6 +218,56 @@ test("a rotated App private key is read again when GitHub refuses the token requ
     assert.deepEqual(signedBy, ["first", "rotated"]);
   }));
 
+const redeliver = { task: "redeliver" } as const;
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60 * 1000).toISOString();
+
+test("the scheduled task redelivers the webhook deliveries of the last three hours that never succeeded", () =>
+  withFakes(async ({ github, anthropic }) => {
+    const { ssm, asked } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const logs: Record<string, unknown>[] = [];
+    const handler = createHandler(env, ssm, (entry) => logs.push(entry));
+    github.addHookDelivery({ guid: "too-old", status: "Failed", delivered_at: minutesAgo(181) });
+    const lost = github.addHookDelivery({ guid: "lost", status: "Failed", delivered_at: minutesAgo(179) });
+    github.addHookDelivery({ guid: "fine", delivered_at: minutesAgo(5) });
+
+    assert.deepEqual(await handler(redeliver, context), { seen: 3, redelivered: [lost.id], failed: [] });
+    assert.deepEqual(logs, [{ event: "redelivered", seen: 3, redelivered: [lost.id], failed: [] }]);
+    assert.deepEqual(
+      github.hookDeliveries.filter((delivery) => delivery.redelivery).map((delivery) => delivery.guid),
+      ["lost"],
+    );
+    assert.deepEqual(asked, ["/gate/key"]);
+    assert.equal(anthropic.requests.length, 0);
+    assert.deepEqual(await handler(redeliver, context), { seen: 4, redelivered: [], failed: [] });
+  }));
+
+test("the scheduled task uses the configured GitHub API URL", () =>
+  withFakes(async ({ github, ghesPaths }) => {
+    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const handler = createHandler({ ...env, GITHUB_API_URL: GHES_API_URL }, ssm, () => {});
+    const lost = github.addHookDelivery({ guid: "lost", status: "Failed" });
+    assert.deepEqual((await handler(redeliver, context)).redelivered, [lost.id]);
+    assert.deepEqual(ghesPaths, ["/app/hook/deliveries", `/app/hook/deliveries/${lost.id}/attempts`]);
+  }));
+
+test("the scheduled task reads a rotated App private key again when GitHub refuses it", () =>
+  withFakes(async ({ github }) => {
+    const { ssm, asked } = rotating({ "/gate/key": [privateKey, privateKey.replace("PRIVATE KEY", "PRIVATE  KEY")] });
+    const logs: Record<string, unknown>[] = [];
+    const handler = createHandler(env, ssm, (entry) => logs.push(entry));
+    github.failNext(/^GET \/app\/hook\/deliveries$/, 401);
+    assert.deepEqual(await handler(redeliver, context), { seen: 0, redelivered: [], failed: [] });
+    assert.deepEqual(asked, ["/gate/key", "/gate/key"]);
+    assert.deepEqual(logs[0], { event: "secret-reloaded", parameter: "/gate/key" });
+  }));
+
+test("an event that is neither SQS records nor a known task is an error", async () => {
+  const { ssm } = store({});
+  const handler = createHandler(env, ssm, () => {}) as (event: unknown, context: unknown) => Promise<unknown>;
+  await assert.rejects(handler({ task: "rebuild", detail: {} }, context), /unknown event: task, detail/);
+  await assert.rejects(handler({}, context), /unknown event: $/);
+});
+
 test("an empty SSM parameter is an error, not an empty secret", () =>
   withFakes(async ({ github }) => {
     addPullRequest(github);

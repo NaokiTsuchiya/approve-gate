@@ -222,7 +222,15 @@ Re-run は、approve-gate の check run の「Re-run」でも、PR の「Re-run 
 
 merge queue が作るコミット（`merge_group` の `checks_requested`）には、判定せずに `success` の check run を付ける。queue に入った PR は、それぞれの PR で判定を終えているため。kill switch が入っていても付ける。これがないと、approve-gate を required にしたリポジトリで queue が進まない。そのコミットが open な PR の head でもあるときは付けない（PR の判定を上書きしないため）。
 
-ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`waiting`・`skipped`・`ignored`・`error`・`retry`・`stale`・`dismissed`・`merged`・`secret-reloaded` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
+ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`waiting`・`skipped`・`ignored`・`error`・`retry`・`stale`・`dismissed`・`merged`・`secret-reloaded`・`redelivered` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
+
+### 届かなかった webhook の再配信
+
+GitHub から EventBridge への配信が失敗すると、その PR には check run が付かず、required にしていれば理由が見えないまま Pending で止まる。SQS に入った後の失敗は SQS が再試行するが、入る前の失敗は拾えない。
+
+同じ Lambda を `{"task": "redeliver"}` というイベントで起動すると、App の webhook の配信の一覧（`GET /app/hook/deliveries`）を読み、過去 3 時間に最初の配信があって、再配信を含めて一度も成功（`OK`）していないものを GitHub に再配信させる。EventBridge Scheduler などで 1 時間ごとに起動する。状態は持たないので、再配信も失敗した配信は、最初の配信から 3 時間が過ぎるまで起動のたびにやり直し、その後は諦める。起動の間隔を 3 時間より長くすると、拾えない配信が出る。
+
+App として（JWT で）呼ぶので、App の権限は増えない。結果はログの `redelivered`（`seen` は読んだ配信の数、`redelivered` と `failed` は配信の id）に残る。定期実行を置かない場合は、`approve-gate` で始まるラベルの付け外しか push で判定し直せる。
 
 ### kill switch（AppConfig の feature flag）
 

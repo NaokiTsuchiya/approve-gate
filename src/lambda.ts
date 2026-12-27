@@ -6,6 +6,7 @@ import { request } from "@octokit/request";
 import { z } from "zod";
 import { flagClient, readSwitch } from "./flags.ts";
 import { GitHub } from "./github.ts";
+import { hookApi, LOOKBACK_MS, type Redelivered, redeliverFailed } from "./redeliver.ts";
 import { MODEL, review } from "./review.ts";
 import { secretStore } from "./secrets.ts";
 import { loadStandardRules } from "./standard-rules.ts";
@@ -49,10 +50,13 @@ export interface InvocationContext {
   getRemainingTimeInMillis(): number;
 }
 
-export type Handler = (
-  event: { Records: SqsRecord[] },
-  context: InvocationContext,
-) => Promise<{ batchItemFailures: { itemIdentifier: string }[] }>;
+export interface Handler {
+  (
+    event: { Records: SqsRecord[] },
+    context: InvocationContext,
+  ): Promise<{ batchItemFailures: { itemIdentifier: string }[] }>;
+  (event: { task: "redeliver" }, context: InvocationContext): Promise<Redelivered>;
+}
 
 export function createHandler(
   env: Record<string, string | undefined>,
@@ -115,9 +119,20 @@ export function createHandler(
     log,
   };
 
-  return async (event, context) => {
-    const deadline = Date.now() + context.getRemainingTimeInMillis() - CLOSE_RESERVE_MS;
-    const failed = await processRecords(event.Records, deps, deadline);
-    return { batchItemFailures: failed.map((itemIdentifier) => ({ itemIdentifier })) };
+  const redeliver = () =>
+    withSecret(config.GITHUB_APP_PRIVATE_KEY_PARAMETER, async (privateKey) => {
+      const api = await hookApi(config.GITHUB_APP_ID, privateKey, config.GITHUB_API_URL);
+      return redeliverFailed(api, Date.now() - LOOKBACK_MS, log);
+    });
+
+  const handle = async (event: { Records?: SqsRecord[]; task?: unknown }, context: InvocationContext) => {
+    if (event.Records) {
+      const deadline = Date.now() + context.getRemainingTimeInMillis() - CLOSE_RESERVE_MS;
+      const failed = await processRecords(event.Records, deps, deadline);
+      return { batchItemFailures: failed.map((itemIdentifier) => ({ itemIdentifier })) };
+    }
+    if (event.task === "redeliver") return redeliver();
+    throw new Error(`unknown event: ${Object.keys(event).join(", ")}`);
   };
+  return handle as Handler;
 }

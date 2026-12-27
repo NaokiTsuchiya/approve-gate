@@ -121,6 +121,7 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 | EventBridge Webhook Events | GitHub からの受け口。署名を検証し、GitHub の制限（10 秒）以内に応答する |
 | SQS | Claude の判定には数十秒かかるので、受信と処理を切り離す。同じ PR の配信は 1 件ずつ順に渡す（並行に処理すると、古い状態を見た判定が新しい判定を上書きする） |
 | Lambda | gate 本体。同時実行数に上限をかけ、Claude API を並列で叩きすぎないようにする |
+| 定期実行（任意） | 同じ Lambda を `{"task": "redeliver"}` で 1 時間ごとに起動し、GitHub から届かなかった webhook を再配信させる |
 | SSM Parameter Store | Anthropic の API キーと App の秘密鍵 |
 
 利用額を数える置き場は持たない。上限は Anthropic 側（前払いのクレジットと、Console のワークスペースの上限）で決める。上限を超えると API がエラーを返し、gate は「人に委ねる」にする。上限を超えても PR は素通りしない。
@@ -141,6 +142,8 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 | `deferred` | 締め切りまでの時間が足りないので、処理せずに SQS に返したレコード |
 | `merged` | マージされた PR。`revertOf` は、GitHub の Revert ボタンが本文に書く `Reverts owner/repo#N` から読んだ、戻した PR の番号 |
 | `dismissed` | 取り下げた approve の id |
+| `redelivered` | 定期実行の結果。`seen` は読んだ webhook の配信の数、`redelivered` は再配信させた配信の id、`failed` は再配信の要求に失敗した配信の id |
+| `redeliver-error` | 再配信の要求の失敗。`delivery` はその配信の id |
 | `secret-reloaded` | GitHub か Claude API が 401 を返したので SSM の秘密値を読み直し、値が変わっていたのでやり直した。`parameter` はそのパラメーター名 |
 | `error`・`approve-error`・`dismiss-error`・`comment-error`・`recheck-error`・`delivery-error` | 失敗 |
 
@@ -209,10 +212,11 @@ Claude の応答を待つ間に push されると、古いコミットのジョ�
 
 | ファイル | 内容 |
 |---|---|
-| `src/handler.ts` | Lambda の入口。SSM・GitHub App・Anthropic の client をつないで `worker.ts` に渡す |
+| `src/handler.ts` | Lambda の入口。SSM・GitHub App・Anthropic の client をつないで `worker.ts` に渡す。定期実行のイベントは `redeliver.ts` に渡す |
 | `src/worker.ts` | 1 件の配信の処理。スキップの判定、check run とコメントの書き込み、エラーのときの扱い（再試行に回すか、人に委ねるか） |
 | `src/errors.ts` | 待てば直る見込みのある失敗（`TransientError`） |
 | `src/secrets.ts` | SSM の秘密値の持ち方。401 のときの読み直し |
+| `src/redeliver.ts` | 届かなかった webhook の配信を探して、GitHub に再配信させる |
 | `src/flags.ts` | kill switch の feature flag。AppConfig Agent を読む OpenFeature の provider と、それを使う判定 |
 | `src/delivery.ts` | webhook の中身から、判定する PR とコミット、またはマージされた PR を取り出す。判定済みかどうかの照合 |
 | `src/gate.ts` | 設定の読み込み、機械のチェック、Claude の呼び出しの順序 |
