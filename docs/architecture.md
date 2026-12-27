@@ -125,7 +125,6 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 | 定期実行（任意） | 同じ Lambda を `{"task": "redeliver"}` で 1 時間ごとに起動し、GitHub から届かなかった webhook を再配信させる |
 | KMS | App の秘密鍵を持ち、App の JWT に署名する。鍵は取り出せない |
 | STS | 実行ロールであることを示すトークンを発行する。gate はこれを Anthropic の短命なアクセストークンに交換する（Workload Identity Federation） |
-| SSM Parameter Store（任意） | KMS や federation を使わない場合に、App の秘密鍵と Anthropic の API キーを置く |
 
 利用額を数える置き場は持たない。上限は Anthropic 側（前払いのクレジットと、Console のワークスペースの上限）で決める。上限を超えると API がエラーを返し、gate は「人に委ねる」にする。上限を超えても PR は素通りしない。
 
@@ -237,6 +236,6 @@ Claude の応答を待つ間に push されると、古いコミットのジョ�
 |---|---|---|
 | 単体（`pnpm test`） | gate の判定、GitHub クライアント、Claude の応答の読み方 | GitHub と Claude API（MSW で差し込む `fakes/`） |
 | 形式検証（`pnpm run formal`） | 配信から check run と approve を書くまでの順序。仕様（TLA+）の全状態と、実装の記録との照合（[formal.md](formal.md)） | ルールと Claude の判定（承認してよいかの真偽値にする）、GitHub |
-| e2e（`pnpm run e2e`） | SQS → Lambda の起動、バンドル、SSM、環境変数 | AWS は MiniStack、GitHub は WireMock、Claude API は偽物のサーバー |
+| e2e（`pnpm run e2e`） | SQS → Lambda の起動、バンドル、KMS の署名、STS のトークンの交換、環境変数 | AWS は MiniStack、GitHub は WireMock、Claude API は偽物のサーバー |
 
 本物の AWS・GitHub・Claude API での確認は、インフラを作ったときに行う。

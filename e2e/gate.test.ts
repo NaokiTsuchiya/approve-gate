@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { createPublicKey, createVerify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { before, test } from "node:test";
+import { CreateKeyCommand, GetPublicKeyCommand, KMSClient } from "@aws-sdk/client-kms";
 import {
   CreateEventSourceMappingCommand,
   CreateFunctionCommand,
@@ -11,7 +12,6 @@ import {
   waitUntilFunctionActiveV2,
 } from "@aws-sdk/client-lambda";
 import { CreateQueueCommand, GetQueueAttributesCommand, SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
-import { PutParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 import type { Scenario } from "../fakes/anthropic.ts";
 import type { FakeFile, FakePullRequest } from "../fakes/github.ts";
 
@@ -23,6 +23,7 @@ const APP_ID = 42;
 const OWNER = "naoki";
 const REPO = "sandbox";
 const INSTALLATION_ID = 7;
+const FEDERATION_RULE_ID = "fdrl_e2e";
 const REPO_PATH = `/repos/${OWNER}/${REPO}`;
 
 const aws = {
@@ -32,8 +33,9 @@ const aws = {
 };
 const lambda = new LambdaClient(aws);
 const sqs = new SQSClient(aws);
-const ssm = new SSMClient(aws);
+const kms = new KMSClient(aws);
 let queueUrl = "";
+let keyId = "";
 
 async function call(base: string, path: string, body?: unknown): Promise<Response> {
   const response = await fetch(`${base}${path}`, {
@@ -49,6 +51,7 @@ interface LoggedRequest {
   method: string;
   url: string;
   body: string;
+  headers: Record<string, string>;
 }
 
 async function githubRequests(method: string, urlPath: string): Promise<LoggedRequest[]> {
@@ -57,16 +60,8 @@ async function githubRequests(method: string, urlPath: string): Promise<LoggedRe
 }
 
 async function deploy(): Promise<void> {
-  const privateKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({
-    type: "pkcs8",
-    format: "pem",
-  });
-  for (const [Name, Value] of [
-    ["/approve-gate/github-app-private-key", String(privateKey)],
-    ["/approve-gate/anthropic-api-key", "sk-ant-fake"],
-  ]) {
-    await ssm.send(new PutParameterCommand({ Name, Value, Type: "SecureString", Overwrite: true }));
-  }
+  keyId =
+    (await kms.send(new CreateKeyCommand({ KeySpec: "RSA_2048", KeyUsage: "SIGN_VERIFY" }))).KeyMetadata?.KeyId ?? "";
 
   queueUrl =
     (await sqs.send(new CreateQueueCommand({ QueueName: "approve-gate", Attributes: { VisibilityTimeout: "360" } })))
@@ -86,8 +81,9 @@ async function deploy(): Promise<void> {
       Environment: {
         Variables: {
           GITHUB_APP_ID: String(APP_ID),
-          GITHUB_APP_PRIVATE_KEY_PARAMETER: "/approve-gate/github-app-private-key",
-          ANTHROPIC_API_KEY_PARAMETER: "/approve-gate/anthropic-api-key",
+          GITHUB_APP_KMS_KEY_ID: keyId,
+          ANTHROPIC_FEDERATION_RULE_ID: FEDERATION_RULE_ID,
+          ANTHROPIC_ORGANIZATION_ID: "org-e2e",
           GITHUB_API_URL: "http://github:8080",
           ANTHROPIC_BASE_URL: "http://anthropic:8080",
         },
@@ -227,6 +223,32 @@ test("a clean review passes the check without a comment", async () => {
   assert.ok(review);
   assert.equal((JSON.parse(review.body) as { event: string }).event, "APPROVE");
   assert.deepEqual(await comments(1), []);
+});
+
+test("the App JWT is signed by the KMS key", async () => {
+  const [minted] = await githubRequests("POST", `/app/installations/${INSTALLATION_ID}/access_tokens`);
+  assert.ok(minted);
+  const authorization = Object.entries(minted.headers).find(([name]) => name.toLowerCase() === "authorization")?.[1];
+  const [header, claims, signature] = String(authorization)
+    .replace(/^bearer /i, "")
+    .split(".");
+  const { PublicKey } = await kms.send(new GetPublicKeyCommand({ KeyId: keyId }));
+  assert.ok(PublicKey);
+  const publicKey = createPublicKey({ key: Buffer.from(PublicKey), format: "der", type: "spki" });
+  assert.ok(createVerify("RSA-SHA256").update(`${header}.${claims}`).verify(publicKey, String(signature), "base64url"));
+  assert.equal(JSON.parse(Buffer.from(String(claims), "base64url").toString()).iss, APP_ID);
+});
+
+test("Claude is called with a token exchanged for the identity token from STS", async () => {
+  const exchanges = (await (await call(ANTHROPIC, "/_control/exchanges")).json()) as {
+    body: { assertion: string; federation_rule_id: string };
+  }[];
+  assert.equal(exchanges.length, 1);
+  assert.equal(exchanges[0]?.body.federation_rule_id, FEDERATION_RULE_ID);
+  const claims = JSON.parse(Buffer.from(String(exchanges[0]?.body.assertion.split(".")[1]), "base64url").toString());
+  assert.equal(claims.aud, "https://api.anthropic.com");
+  const authorizations = (await (await call(ANTHROPIC, "/_control/authorizations")).json()) as string[];
+  assert.deepEqual(authorizations, ["Bearer sk-ant-oat01-fake-1"]);
 });
 
 test("a finding hands the PR to a human and comments on it", async () => {

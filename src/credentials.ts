@@ -17,6 +17,7 @@ export interface Signer {
 }
 
 export interface Federation {
+  baseUrl: string;
   ruleId: string;
   organizationId: string;
   serviceAccountId: string | undefined;
@@ -40,7 +41,7 @@ export function federated(sts: TokenIssuer, federation: Federation): AccessToken
     organizationId: federation.organizationId,
     serviceAccountId: federation.serviceAccountId,
     workspaceId: federation.workspaceId,
-    baseURL: ANTHROPIC_API,
+    baseURL: federation.baseUrl,
     fetch: (input, init) => fetch(input, init),
   });
 }

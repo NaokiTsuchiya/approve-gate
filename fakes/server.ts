@@ -31,6 +31,10 @@ async function dispatch(request: Request): Promise<Response> {
       return new Response(null, { status: 204 });
     case "GET /_control/requests":
       return Response.json(anthropic.requests);
+    case "GET /_control/exchanges":
+      return Response.json(anthropic.exchanges);
+    case "GET /_control/authorizations":
+      return Response.json(anthropic.authorizations);
     default:
       return anthropic.handle(request);
   }

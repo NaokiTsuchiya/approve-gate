@@ -4,7 +4,7 @@ import { test } from "node:test";
 import Anthropic from "@anthropic-ai/sdk";
 import type { SignCommand } from "@aws-sdk/client-kms";
 import type { GetWebIdentityTokenCommand } from "@aws-sdk/client-sts";
-import { withFakes } from "../fakes/msw.ts";
+import { ANTHROPIC_PROXY_URL, withFakes } from "../fakes/msw.ts";
 import { federated, kmsJwt, type Signer, type TokenIssuer } from "./credentials.ts";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", {
@@ -74,6 +74,7 @@ function issuer(token: string | undefined = "aws.identity.token") {
 }
 
 const federation = {
+  baseUrl: "https://api.anthropic.com",
   ruleId: "fdrl_1",
   organizationId: "org-1",
   serviceAccountId: "svac_1",
@@ -96,6 +97,15 @@ test("the identity token from STS is exchanged for a short-lived Anthropic token
       service_account_id: "svac_1",
       workspace_id: "wrkspc_1",
     });
+  }));
+
+test("the exchange goes to the configured API URL", () =>
+  withFakes(async ({ anthropic, anthropicProxyPaths }) => {
+    const { sts, inputs } = issuer();
+    await federated(sts, { ...federation, baseUrl: ANTHROPIC_PROXY_URL })();
+    assert.deepEqual(anthropicProxyPaths, ["/v1/oauth/token"]);
+    assert.equal(anthropic.exchanges.length, 1);
+    assert.deepEqual(inputs[0]?.Audience, ["https://api.anthropic.com"]);
   }));
 
 test("the service account and the workspace are left out when they are not configured", () =>
