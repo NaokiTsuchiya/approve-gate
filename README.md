@@ -191,7 +191,7 @@ EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm 
 | `APPCONFIG_APPLICATION` / `APPCONFIG_ENVIRONMENT` / `APPCONFIG_PROFILE` | kill switch の feature flag を置く AppConfig のアプリケーション・環境・構成プロファイル（3 つそろえる。省略すると kill switch なし） |
 | `APPCONFIG_AGENT_URL` | AppConfig Agent の URL（既定 `http://localhost:2772`、Lambda extension の既定のポート） |
 
-環境変数は起動時に検証し、不正なら Lambda の初期化で落ちる。標準ルール（`RULES_DIR` の `standard`）が無い、空、または locked のルールを 1 つも持たないときも、初期化で落ちる（ルールなしですべての PR を承認しないため）。判定のときに有効なルールが 1 つもなければ、人に委ねる。SSM の値が空なら、空の秘密値として使わずにエラーにする。
+環境変数は起動時に検証し、不正なら Lambda の初期化で落ちる。標準ルール（`RULES_DIR` の `standard`）が無い、空、または locked のルールを 1 つも持たないときも、初期化で落ちる（ルールなしですべての PR を承認しないため）。判定のときに有効なルールが 1 つもなければ、人に委ねる。SSM の値が空なら、空の秘密値として使わずにエラーにする。SSM の秘密値は一度読んだら持ち続け、GitHub か Claude API が 401 を返したときだけ読み直す。値が変わっていれば新しい値でやり直すので、鍵を入れ替えた後に Lambda を再起動しなくてよい。
 
 Lambda と SQS は次の設定を前提にする。
 
@@ -218,7 +218,7 @@ push されても判定の入力が変わっていなければ、Claude を呼�
 
 App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss、open な PR の一覧、PR のラベルの履歴)、Contents (read)、Actions (read、`ci-result` のルールで run と job を読む)。購読するイベント: Pull request、Check run、Workflow run（`ci-result` のルールを使うとき。配信のメッセージグループは `workflow_run.pull_requests` の PR に合わせる）。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`・base ブランチを付け替えた `edited`（タイトルや本文だけの `edited` では判定しない）。マージされた `closed` はログに残すだけ。
 
-ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`waiting`・`skipped`・`ignored`・`error`・`retry`・`stale`・`dismissed`・`merged` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
+ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`waiting`・`skipped`・`ignored`・`error`・`retry`・`stale`・`dismissed`・`merged`・`secret-reloaded` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
 
 ### kill switch（AppConfig の feature flag）
 

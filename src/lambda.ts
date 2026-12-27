@@ -7,6 +7,7 @@ import { z } from "zod";
 import { flagClient, readSwitch } from "./flags.ts";
 import { GitHub } from "./github.ts";
 import { MODEL, review } from "./review.ts";
+import { secretStore } from "./secrets.ts";
 import { loadStandardRules } from "./standard-rules.ts";
 import { readVersion } from "./version.ts";
 import { processRecords, type SqsRecord, type WorkerDeps } from "./worker.ts";
@@ -79,19 +80,11 @@ export function createHandler(
       })
     : null;
 
-  const parameters = new Map<string, Promise<string>>();
-  const parameter = (name: string): Promise<string> => {
-    let value = parameters.get(name);
-    if (!value) {
-      value = ssm.send(new GetParameterCommand({ Name: name, WithDecryption: true })).then(({ Parameter }) => {
-        if (!Parameter?.Value) throw new Error(`SSM parameter ${name} is empty`);
-        return Parameter.Value;
-      });
-      value.catch(() => parameters.delete(name));
-      parameters.set(name, value);
-    }
-    return value;
-  };
+  const withSecret = secretStore(async (name) => {
+    const { Parameter } = await ssm.send(new GetParameterCommand({ Name: name, WithDecryption: true }));
+    if (!Parameter?.Value) throw new Error(`SSM parameter ${name} is empty`);
+    return Parameter.Value;
+  }, log);
 
   const deps: WorkerDeps = {
     appId: config.GITHUB_APP_ID,
@@ -100,18 +93,21 @@ export function createHandler(
     effort: config.REVIEW_EFFORT,
     version: readVersion(resolve(rulesDir, "..", "version")),
     async github(job) {
-      const auth = createAppAuth({
-        appId: config.GITHUB_APP_ID,
-        privateKey: await parameter(config.GITHUB_APP_PRIVATE_KEY_PARAMETER),
-        request: request.defaults({ baseUrl: config.GITHUB_API_URL }),
+      const token = await withSecret(config.GITHUB_APP_PRIVATE_KEY_PARAMETER, async (privateKey) => {
+        const auth = createAppAuth({
+          appId: config.GITHUB_APP_ID,
+          privateKey,
+          request: request.defaults({ baseUrl: config.GITHUB_API_URL }),
+        });
+        return (await auth({ type: "installation", installationId: job.installationId })).token;
       });
-      const { token } = await auth({ type: "installation", installationId: job.installationId });
       return new GitHub(token, job.owner, job.repo, config.GITHUB_API_URL);
     },
     async review(rules, context, deadline) {
       const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
-      const anthropic = new Anthropic({ apiKey: await parameter(config.ANTHROPIC_API_KEY_PARAMETER) });
-      return review(anthropic, rules, context, config.REVIEW_EFFORT, signal);
+      return withSecret(config.ANTHROPIC_API_KEY_PARAMETER, (apiKey) =>
+        review(new Anthropic({ apiKey }), rules, context, config.REVIEW_EFFORT, signal),
+      );
     },
     standardRules: (set) => loadStandardRules(rulesDir, set),
     gateSwitch: async (repository) => (flags ? readSwitch(flags, repository) : "on"),

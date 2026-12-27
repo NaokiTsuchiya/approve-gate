@@ -134,6 +134,7 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 | `deferred` | 締め切りまでの時間が足りないので、処理せずに SQS に返したレコード |
 | `merged` | マージされた PR。`revertOf` は、GitHub の Revert ボタンが本文に書く `Reverts owner/repo#N` から読んだ、戻した PR の番号 |
 | `dismissed` | 取り下げた approve の id |
+| `secret-reloaded` | GitHub か Claude API が 401 を返したので SSM の秘密値を読み直し、値が変わっていたのでやり直した。`parameter` はそのパラメーター名 |
 | `error`・`approve-error`・`dismiss-error`・`comment-error`・`recheck-error`・`delivery-error` | 失敗 |
 
 `reasons` は、承認のときは空で、人に委ねたときは次の種類が入る。
@@ -183,6 +184,8 @@ check run を作った後の失敗は、待てば直る見込みがあるかど�
 | 待てば直る見込みがある | GitHub の 5xx・429・レート制限の 403・接続の失敗・タイムアウト、Claude API の 408・409・429・5xx（529 を含む）・接続の失敗 | check run を実行中のまま残し、SQS の再試行に回す。次の配信が check run を引き継いで判定し直す。3 回目の受信（SQS の `ApproximateReceiveCount`）でも失敗したら、人に委ねて閉じる |
 | 待っても直らない | クレジット切れ、認証の失敗、設定の誤り、判定の締め切り切れ | check run を「人に委ねる」にしてエラーの内容を書く。やり直すときは check run の Re-run を使う |
 
+秘密値（App の秘密鍵と Anthropic の API キー）は、Lambda の実行環境が生きている間、SSM から読んだ値を持ち続ける。そのままだと、鍵を入れ替えた後も古い値で 401 を受け続けるので、installation token の発行か Claude API が 401 を返したら、SSM を読み直す。値が変わっていれば新しい値で 1 回だけやり直し、変わっていなければ 401 を上の「待っても直らない」失敗として扱う。
+
 check run を作る前の失敗（App の token が取れないなど）は、種類を問わず SQS が再試行する。check run を閉じる呼び出しまで失敗したときも SQS が再試行し、実行中のまま残った check run を引き継いで判定し直す。
 
 ### 締め切り
@@ -202,6 +205,7 @@ Claude の応答を待つ間に push されると、古いコミットのジョ�
 | `src/handler.ts` | Lambda の入口。SSM・GitHub App・Anthropic の client をつないで `worker.ts` に渡す |
 | `src/worker.ts` | 1 件の配信の処理。スキップの判定、check run とコメントの書き込み、エラーのときの扱い（再試行に回すか、人に委ねるか） |
 | `src/errors.ts` | 待てば直る見込みのある失敗（`TransientError`） |
+| `src/secrets.ts` | SSM の秘密値の持ち方。401 のときの読み直し |
 | `src/flags.ts` | kill switch の feature flag。AppConfig Agent を読む OpenFeature の provider と、それを使う判定 |
 | `src/delivery.ts` | webhook の中身から、判定する PR とコミット、またはマージされた PR を取り出す。判定済みかどうかの照合 |
 | `src/gate.ts` | 設定の読み込み、機械のチェック、Claude の呼び出しの順序 |
