@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { runGate } from "../../src/gate.ts";
-import type { ReviewResult } from "../../src/review.ts";
+import { NO_USAGE, type ReviewResult } from "../../src/review.ts";
 import { loadStandardRules } from "../../src/standard-rules.ts";
 import { EVAL_REPOSITORY, loadCases, SUITES } from "./cases.ts";
 
@@ -59,6 +59,7 @@ test("every case reaches Claude: no machine check decides it, and the model's an
             needsHumanReason: answer === "approve" ? null : "x",
             cleared: [],
             costUsd: 0,
+            usage: NO_USAGE,
             model: "claude-test",
           };
         },

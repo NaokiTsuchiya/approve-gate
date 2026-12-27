@@ -4,7 +4,7 @@ import type { LabelEvent } from "./checks/checker.ts";
 import type { CheckRun, Job } from "./delivery.ts";
 import { TransientError } from "./errors.ts";
 import type { PullRequest } from "./github.ts";
-import type { ReviewResult } from "./review.ts";
+import { NO_USAGE, type ReviewResult } from "./review.ts";
 import type { Outcome } from "./verdict.ts";
 import {
   type Attempt,
@@ -42,6 +42,7 @@ interface FakeOptions {
   approvals?: number[];
   failDismiss?: boolean;
   gateSwitch?: WorkerDeps["gateSwitch"];
+  allowedOwners?: string[];
 }
 
 function fail(message: string): never {
@@ -61,6 +62,8 @@ function setup(options: FakeOptions = {}) {
   const deadlines: number[] = [];
   const asked: string[] = [];
   const ciAsked: string[] = [];
+  const targets: unknown[] = [];
+  const startedOn: string[] = [];
   let pulls = 0;
   const github: GitHubClient = {
     pull: async () => ({
@@ -95,8 +98,9 @@ function setup(options: FakeOptions = {}) {
       ciAsked.push(`job ${jobId}`);
       return options.annotations ?? [];
     },
-    startCheck: async (_name, _headSha, externalId) => {
+    startCheck: async (_name, headSha, externalId) => {
       events.push("start");
+      startedOn.push(headSha);
       started.push(externalId);
       return 5;
     },
@@ -128,17 +132,29 @@ function setup(options: FakeOptions = {}) {
   let clock = 1000;
   const deps: WorkerDeps = {
     appId: 42,
+    allowedOwners: options.allowedOwners ?? null,
     model: "claude-test",
     effort: "medium",
     version: "v1",
-    github: async () => github,
+    github: async (target) => {
+      targets.push(target);
+      return github;
+    },
     review: async (_rules, context, deadline) => {
       deadlines.push(deadline);
       reviewed.push(context.repository);
       shared.push(context.sharedWith);
       return options.review
         ? options.review()
-        : { summary: "ok", findings: [], needsHumanReason: null, cleared: ["s"], costUsd: 0.2, model: "claude-test" };
+        : {
+            summary: "ok",
+            findings: [],
+            needsHumanReason: null,
+            cleared: ["s"],
+            costUsd: 0.2,
+            usage: { inputTokens: 11, outputTokens: 7, cacheReadTokens: 5, cacheWriteTokens: 3 },
+            model: "claude-test",
+          };
     },
     standardRules: () => [{ id: "s", title: "S", severity: "human", locked: false, body: "", source: "standard" }],
     gateSwitch: options.gateSwitch ?? (async () => "on"),
@@ -160,6 +176,8 @@ function setup(options: FakeOptions = {}) {
     deadlines,
     asked,
     ciAsked,
+    targets,
+    startedOn,
   };
 }
 
@@ -200,6 +218,7 @@ test("findings are reported on the check run and as a comment", async () => {
       needsHumanReason: null,
       cleared: [],
       costUsd: 0.2,
+      usage: NO_USAGE,
       model: "claude-test",
     }),
   });
@@ -310,6 +329,34 @@ test("a failing review closes the check run as needing a human instead of retryi
   assert.deepEqual(events, ["start", "finish", "dismiss"]);
   assert.deepEqual(logs, [
     { event: "error", repository: "o/r", number: 1, headSha: "head", error: "credit balance is too low" },
+    {
+      event: "verdict",
+      repository: "o/r",
+      number: 1,
+      headSha: "head",
+      rerun: false,
+      switch: "on",
+      mode: null,
+      verdict: "needs_human",
+      conclusion: "action_required",
+      reasons: ["error"],
+      rules: [],
+      cleared: [],
+      configSha: null,
+      inheritedFrom: null,
+      model: null,
+      effort: "medium",
+      version: "v1",
+      author: "a",
+      authorType: "User",
+      fork: false,
+      costUsd: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      durationMs: 250,
+    },
   ]);
   assert.equal(finished[0]?.conclusion, "action_required");
   assert.match(finished[0]?.summary, /credit balance is too low/);
@@ -325,6 +372,7 @@ test("a failing comment does not fail the job", async () => {
       needsHumanReason: "unclear",
       cleared: [],
       costUsd: 0,
+      usage: NO_USAGE,
       model: "claude-test",
     }),
   });
@@ -354,6 +402,45 @@ test("processRecords reports only records that failed before a check run existed
   assert.deepEqual(await processRecords(records, deps), []);
 });
 
+test("deliveries from owners outside the allowlist are ignored without calling GitHub", async () => {
+  const delivery = (owner: string, extra: Record<string, unknown> = {}) => ({
+    messageId: owner,
+    body: JSON.stringify({
+      installation: { id: 7 },
+      repository: { name: "r", owner: { login: owner } },
+      action: "opened",
+      pull_request: { number: 1, head: { sha: "head" } },
+      ...extra,
+    }),
+  });
+  const merged = { action: "closed", pull_request: { number: 1, merged: true, merge_commit_sha: "c", body: null } };
+
+  const { deps, events, logs } = setup({ allowedOwners: ["o", "mine"] });
+  const records = [delivery("stranger"), delivery("Stranger", merged), delivery("O"), delivery("Mine", merged)];
+  assert.deepEqual(await processRecords(records, deps), []);
+  assert.deepEqual(events, ["start", "finish", "approve head"]);
+  assert.deepEqual(
+    logs.map((entry) => [entry.event, entry.messageId ?? entry.repository, entry.owner, entry.reason]),
+    [
+      ["ignored", "stranger", "stranger", "owner-not-allowed"],
+      ["ignored", "Stranger", "Stranger", "owner-not-allowed"],
+      ["verdict", "O/r", undefined, undefined],
+      ["merged", "Mine/r", undefined, undefined],
+    ],
+  );
+
+  const open = setup();
+  assert.deepEqual(await processRecords([delivery("stranger")], open.deps), []);
+  assert.deepEqual(open.events, ["start", "finish", "approve head"]);
+
+  const unowned = setup({ allowedOwners: ["o"] });
+  assert.deepEqual(
+    await processRecords([{ messageId: "m", body: JSON.stringify({ action: "labeled" }) }], unowned.deps),
+    [],
+  );
+  assert.deepEqual(unowned.logs, []);
+});
+
 test("observe mode records the verdict on a neutral check run without approving or commenting", async () => {
   const { deps, events, finished, comments, logs } = setup({ config: "mode: observe\n" });
   assert.deepEqual(await processJob(job, deps), { verdict: "approve", costUsd: 0.2 });
@@ -372,6 +459,7 @@ test("observe mode records the verdict on a neutral check run without approving 
       needsHumanReason: "unclear",
       cleared: [],
       costUsd: 0,
+      usage: NO_USAGE,
       model: "claude-test",
     }),
   });
@@ -395,6 +483,7 @@ test("each verdict is logged as one structured entry", async () => {
       mode: "enforce",
       verdict: "approve",
       conclusion: "success",
+      reasons: [],
       rules: [],
       cleared: ["s"],
       configSha: "tip-of-base",
@@ -406,6 +495,10 @@ test("each verdict is logged as one structured entry", async () => {
       authorType: "Bot",
       fork: false,
       costUsd: 0.2,
+      inputTokens: 11,
+      outputTokens: 7,
+      cacheReadTokens: 5,
+      cacheWriteTokens: 3,
       durationMs: 250,
     },
   ]);
@@ -417,11 +510,13 @@ test("each verdict is logged as one structured entry", async () => {
       needsHumanReason: null,
       cleared: [],
       costUsd: 0.1,
+      usage: NO_USAGE,
       model: "claude-test",
     }),
   });
   await processJob(job, human.deps);
   assert.deepEqual(human.logs[0]?.rules, ["s"]);
+  assert.deepEqual(human.logs[0]?.reasons, ["rule"]);
   assert.equal(human.logs[0]?.conclusion, "action_required");
 });
 
@@ -567,6 +662,7 @@ test("the kill switch stops the gate without calling the model", async () => {
   assert.equal(off.comments.length, 1);
   assert.equal(off.logs[0]?.switch, "off");
   assert.deepEqual(off.logs[0]?.rules, []);
+  assert.deepEqual(off.logs[0]?.reasons, ["kill-switch"]);
   assert.deepEqual(off.logs[0]?.cleared, []);
   assert.equal(off.logs[0]?.mode, "enforce");
 });
@@ -581,7 +677,7 @@ test("the switch can force observe mode on every repository", async () => {
 });
 
 test("a switch that cannot be read hands the PR to a human", async () => {
-  const { deps, finished, reviewed } = setup({
+  const { deps, finished, reviewed, logs } = setup({
     gateSwitch: async () => {
       throw new Error("switch unreadable");
     },
@@ -589,6 +685,24 @@ test("a switch that cannot be read hands the PR to a human", async () => {
   assert.deepEqual(await processJob(job, deps), { error: "switch unreadable" });
   assert.deepEqual(reviewed, []);
   assert.equal(finished[0]?.conclusion, "action_required");
+  assert.deepEqual(
+    logs.map((entry) => [entry.event, entry.switch, entry.reasons]),
+    [
+      ["error", undefined, undefined],
+      ["verdict", null, ["error"]],
+    ],
+  );
+});
+
+test("an error is counted as a verdict only once its check run is closed", async () => {
+  const { deps, logs } = setup({ review: () => fail("down") });
+  const github = await deps.github(job);
+  github.finishCheck = () => fail("checks down");
+  await assert.rejects(processJob(job, deps), /checks down/);
+  assert.deepEqual(
+    logs.map((entry) => entry.event),
+    ["error"],
+  );
 });
 
 test("skips are logged with their reason", async () => {
@@ -608,6 +722,7 @@ test("a verdict other than approve dismisses the gate's earlier approvals", asyn
       needsHumanReason: "unclear",
       cleared: [],
       costUsd: 0,
+      usage: NO_USAGE,
       model: "claude-test",
     }),
   });
@@ -630,6 +745,7 @@ test("nothing is logged when there was no approval to dismiss, and an approval d
       needsHumanReason: "x",
       cleared: [],
       costUsd: 0,
+      usage: NO_USAGE,
       model: "claude-test",
     }),
   });
@@ -649,6 +765,7 @@ test("a failed dismissal is logged and does not change the check run", async () 
       needsHumanReason: "x",
       cleared: [],
       costUsd: 0,
+      usage: NO_USAGE,
       model: "claude-test",
     }),
   });
@@ -679,6 +796,131 @@ test("merged PRs are logged with the PR they revert, without calling GitHub", as
   assert.deepEqual(logs, [{ event: "merged", repository: "o/r", number: 2, mergeCommitSha: "c2", revertOf: 1 }]);
 });
 
+const rerequested = (checks: Record<string, unknown>) => ({
+  messageId: "m1",
+  body: JSON.stringify({
+    action: "rerequested",
+    repository: { name: "r", owner: { login: "o" } },
+    installation: { id: 7 },
+    ...checks,
+  }),
+});
+
+test("a re-run from a fork is judged for the open PR whose head is that commit", async () => {
+  for (const checks of [
+    { check_run: { name: "approve-gate", head_sha: "head", pull_requests: [] } },
+    { check_suite: { head_sha: "head", pull_requests: [] } },
+  ]) {
+    const { deps, logs, events, targets } = setup({ pullsWithHead: [1, 9], checks: [judged] });
+    assert.deepEqual(await processRecords([rerequested(checks)], deps), []);
+    const rerequest = { owner: "o", repo: "r", installationId: 7, headSha: "head", rerun: true, carryFrom: [] };
+    assert.deepEqual(targets, [rerequest, { ...rerequest, number: 1 }]);
+    assert.deepEqual(events.slice(0, 2), ["start", "finish"]);
+    const verdict = logs.find((entry) => entry.event === "verdict");
+    assert.equal(verdict?.number, 1);
+    assert.equal(verdict?.rerun, true);
+  }
+});
+
+test("a re-run for a commit that no open PR has as its head is ignored", async () => {
+  const { deps, logs, events } = setup({ pullsWithHead: [] });
+  const record = rerequested({ check_suite: { head_sha: "gone", pull_requests: [] } });
+  assert.deepEqual(await processRecords([record], deps), []);
+  assert.deepEqual(events, []);
+  assert.deepEqual(logs, [
+    { event: "ignored", messageId: "m1", repository: "o/r", headSha: "gone", reason: "no-pull-request" },
+  ]);
+});
+
+test("a re-run that names its PR is not looked up", async () => {
+  const { deps, targets, logs } = setup({ pullsWithHead: [1, 9] });
+  const record = rerequested({ check_suite: { head_sha: "head", pull_requests: [{ number: 1 }] } });
+  assert.deepEqual(await processRecords([record], deps), []);
+  assert.equal(targets.length, 1);
+  assert.equal(logs.find((entry) => entry.event === "verdict")?.number, 1);
+});
+
+const mergeGroup = {
+  messageId: "m1",
+  body: JSON.stringify({
+    action: "checks_requested",
+    repository: { name: "r", owner: { login: "o" } },
+    installation: { id: 7 },
+    merge_group: { head_sha: "queue" },
+  }),
+};
+
+test("a merge group passes without being judged", async () => {
+  const { deps, logs, events, finished, finishedAs, started, startedOn, targets, reviewed, asked } = setup({
+    pullsWithHead: [],
+    gateSwitch: async () => assert.fail("the switch is not read"),
+  });
+  assert.deepEqual(await processRecords([mergeGroup], deps), []);
+  assert.deepEqual(targets, [{ owner: "o", repo: "r", installationId: 7, headSha: "queue" }]);
+  assert.deepEqual(events, ["start", "finish"]);
+  assert.deepEqual(asked, ["queue"]);
+  assert.deepEqual(started, ["merge-group"]);
+  assert.deepEqual(startedOn, ["queue"]);
+  assert.deepEqual(finishedAs, [{ id: 5, externalId: null }]);
+  assert.deepEqual(finished, [
+    {
+      verdict: "approve",
+      conclusion: "success",
+      title: "merge queue は判定しない",
+      summary:
+        "merge queue が作ったコミットなので判定していない。queue に入った PR は、それぞれの PR で判定を終えている。",
+      annotations: [],
+    },
+  ]);
+  assert.deepEqual(reviewed, []);
+  assert.deepEqual(logs, [{ event: "merge-group", repository: "o/r", headSha: "queue" }]);
+});
+
+test("a merge group whose commit is the head of an open PR is not passed", async () => {
+  const { deps, logs, events, asked } = setup({ pullsWithHead: [3] });
+  assert.deepEqual(await processRecords([mergeGroup], deps), []);
+  assert.deepEqual(events, []);
+  assert.deepEqual(asked, []);
+  assert.deepEqual(logs, [
+    { event: "ignored", repository: "o/r", headSha: "queue", reason: "merge-group-is-pull-head", pulls: [3] },
+  ]);
+});
+
+test("a merge group delivered again keeps its check run, and one left open is closed", async () => {
+  const passed: CheckRun = { id: 8, status: "completed", external_id: "merge-group", conclusion: "success" };
+  const again = setup({ pullsWithHead: [], checks: [passed] });
+  assert.deepEqual(await processRecords([mergeGroup], again.deps), []);
+  assert.deepEqual(again.events, []);
+  assert.deepEqual(again.logs, [{ event: "merge-group", repository: "o/r", headSha: "queue" }]);
+
+  const open = setup({ pullsWithHead: [], checks: [{ ...passed, status: "in_progress", conclusion: null }] });
+  assert.deepEqual(await processRecords([mergeGroup], open.deps), []);
+  assert.deepEqual(open.events, ["finish"]);
+  assert.deepEqual(open.finishedAs, [{ id: 8, externalId: null }]);
+
+  const other = setup({
+    pullsWithHead: [],
+    checks: [passed, { id: 12, status: "completed", external_id: "judged:1:main", conclusion: "action_required" }],
+  });
+  assert.deepEqual(await processRecords([mergeGroup], other.deps), []);
+  assert.deepEqual(other.events, ["start", "finish"]);
+  assert.deepEqual(other.finishedAs, [{ id: 5, externalId: null }]);
+
+  const started = setup({
+    pullsWithHead: [],
+    checks: [{ id: 12, status: "in_progress", external_id: "started:1:main", conclusion: null }],
+  });
+  assert.deepEqual(await processRecords([mergeGroup], started.deps), []);
+  assert.deepEqual(started.events, ["start", "finish"]);
+});
+
+test("a merge group from an owner outside the allowlist is ignored", async () => {
+  const { deps, events, logs } = setup({ pullsWithHead: [], allowedOwners: ["someone"] });
+  assert.deepEqual(await processRecords([mergeGroup], deps), []);
+  assert.deepEqual(events, []);
+  assert.equal(logs[0]?.reason, "owner-not-allowed");
+});
+
 test("a delivery that fails is logged with its message id", async () => {
   const { deps, logs } = setup();
   assert.deepEqual(await processRecords([{ messageId: "x", body: "{" }], deps), ["x"]);
@@ -702,6 +944,7 @@ const unclear = async () => ({
   needsHumanReason: "unclear",
   cleared: [],
   costUsd: 0,
+  usage: NO_USAGE,
   model: "claude-test",
 });
 
@@ -727,7 +970,8 @@ test("a PR that moved while it was judged gets its check run closed and nothing 
     assert.deepEqual(await processJob(job, failed.deps), { error: "down" });
     assert.deepEqual(failed.events, ["start", "finish"]);
     assert.deepEqual(failed.comments, []);
-    assert.deepEqual(failed.logs.at(-1), { event: "stale", repository: "o/r", number: 1, headSha: "head", reason });
+    assert.deepEqual(failed.logs.at(-2), { event: "stale", repository: "o/r", number: 1, headSha: "head", reason });
+    assert.deepEqual([failed.logs.at(-1)?.event, failed.logs.at(-1)?.reasons], ["verdict", ["error"]]);
   }
 });
 

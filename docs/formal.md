@@ -100,8 +100,8 @@ stateDiagram-v2
 
 前提が崩れると、不変条件は保証されない。
 
-- 同じ PR の配信は直列に処理する。コードではなく、SQS の設定で守る（[README](../README.md) のデプロイの設定）
-- 失敗した配信は、いつか処理される（DLQ に行かない）
+- 同じ PR の配信は直列に処理する。コードではなく、SQS の設定で守る（[README](../README.md) のデプロイの設定）。PR の入っていない Re-run の配信（fork の PR）は、コミットから PR を引いてから同じ処理に入るので、この配信にも同じ前提が要る
+- 失敗した配信は、いつか処理される（DLQ に行かない）。GitHub から届かなかった配信は、定期実行の再配信で拾う（[README](../README.md#届かなかった-webhook-の再配信)）。置かないなら、届かない配信はないものとする
 - CI の結果を使う設定では、対象のコミットの CI がいつか終わり、終わったときに PR の番号が入った webhook が届く
 - approve の付与・dismiss と、その前の PR の読み直しは失敗しない。失敗したときは再試行しないので、`ApprovalIsCurrent` は破れうる。check run は先に閉じているので、ほかの不変条件は崩れない
 - 削除だけの差分では、差分がどのコミットのものかを確かめられない（GitHub が削除したファイルに base 側のコミットを返すため）
@@ -111,4 +111,5 @@ stateDiagram-v2
 - ルールの合成と判定の中身、Claude の判定の正しさ。仕様では「そのコミットをその base に承認してよいか」という真偽値にしている（ルールの合成は `src/properties.test.ts`、Claude の判定は `pnpm run eval`）
 - 判定の引き継ぎ。入力の指紋が同じなら判定も同じとみなす
 - 複数の PR が head のコミットを共有する場合（`shared-head`）、observe モード、kill switch
+- merge queue のコミットに判定せずに付ける `success`。そのコミットを head にする PR を開くと、開いた配信を処理し終えるまで `PassingWasJudged` は成り立たない（[architecture.md](architecture.md#merge-queue)）
 - コミットや base が 3 つ以上ある場合の網羅。照合では、コミット 3 つ・変更 5 回・失敗 2 回までの動きを乱数で調べる

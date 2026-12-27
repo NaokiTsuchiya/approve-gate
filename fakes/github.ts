@@ -68,6 +68,11 @@ export interface FakeRequest {
   body: unknown;
 }
 
+export type FakeHookDelivery = Pick<
+  Schemas["hook-delivery-item"],
+  "guid" | "delivered_at" | "redelivery" | "status" | "status_code" | "event" | "action"
+> & { id: number };
+
 export interface FakeWorkflowRun {
   id: number;
   path: string;
@@ -112,6 +117,8 @@ export class FakeGitHub {
   readonly checkRuns: FakeCheckRun[] = [];
   readonly issuedTokens: { installationId: number; token: string }[] = [];
   readonly requests: FakeRequest[] = [];
+  readonly hookDeliveries: FakeHookDelivery[] = [];
+  redeliveryStatus = "OK";
   private readonly repos = new Map<string, FakeRepo>();
   private readonly jobAnnotations = new Map<number, { title: string | null; message: string }[]>();
   private nextId = 1000;
@@ -201,6 +208,67 @@ export class FakeGitHub {
     return this.repo(owner, name).reviews.get(number) ?? [];
   }
 
+  addHookDelivery(delivery: Partial<FakeHookDelivery> & Pick<FakeHookDelivery, "guid">): FakeHookDelivery {
+    const created = {
+      id: this.nextId++,
+      delivered_at: new Date().toISOString(),
+      redelivery: false,
+      status: "OK",
+      status_code: 200,
+      event: "pull_request",
+      action: "opened",
+      ...delivery,
+    };
+    this.hookDeliveries.push(created);
+    return created;
+  }
+
+  private hooks(request: Request, url: URL): Response | null {
+    const attempt = /^\/app\/hook\/deliveries\/(\d+)\/attempts$/.exec(url.pathname);
+    if (url.pathname !== "/app/hook/deliveries" && !attempt) return null;
+    const bearer = request.headers.get("authorization")?.replace(/^bearer /i, "") ?? "";
+    if (bearer.split(".").length !== 3) return json({ message: "A JSON web token could not be decoded" }, 401);
+    if (attempt && request.method === "POST") {
+      const original = this.hookDeliveries.find(({ id }) => id === Number(attempt[1]));
+      if (!original) return notFound();
+      const failed = this.redeliveryStatus !== "OK";
+      this.addHookDelivery({
+        guid: original.guid,
+        event: original.event,
+        action: original.action,
+        redelivery: true,
+        status: this.redeliveryStatus,
+        status_code: failed ? 502 : 200,
+      });
+      return json({}, 202);
+    }
+    if (attempt || request.method !== "GET") return notFound();
+    const perPage = Number(url.searchParams.get("per_page") ?? 30);
+    const before = Number(url.searchParams.get("cursor")?.replace(/^v1_/, "") ?? Number.POSITIVE_INFINITY);
+    const newestFirst = this.hookDeliveries.filter(({ id }) => id < before).sort((a, b) => b.id - a.id);
+    const batch = newestFirst.slice(0, perPage);
+    const next = new URL(url);
+    next.searchParams.set("cursor", `v1_${batch.at(-1)?.id}`);
+    return new Response(
+      JSON.stringify(
+        batch.map((delivery) => ({
+          ...delivery,
+          duration: 0.1,
+          installation_id: 7,
+          repository_id: 1,
+          throttled_at: null,
+        })),
+      ),
+      {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          ...(newestFirst.length > perPage ? { link: `<${next.href}>; rel="next"` } : {}),
+        },
+      },
+    );
+  }
+
   failNext(match: RegExp, status: number, headers: Record<string, string> = {}): void {
     this.failures.push({ match, status, headers });
   }
@@ -254,6 +322,9 @@ export class FakeGitHub {
       this.issuedTokens.push(issued);
       return json({ token: issued.token, expires_at: new Date(Date.now() + 3_600_000).toISOString() }, 201);
     }
+
+    const hook = this.hooks(request, url);
+    if (hook) return hook;
 
     const scoped = /^\/repos\/([^/]+)\/([^/]+)(\/.*)$/.exec(path);
     if (!scoped) return notFound();

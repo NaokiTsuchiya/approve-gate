@@ -6,6 +6,7 @@ import { request } from "@octokit/request";
 import { z } from "zod";
 import { flagClient, readSwitch } from "./flags.ts";
 import { GitHub } from "./github.ts";
+import { hookApi, LOOKBACK_MS, type Redelivered, redeliverFailed } from "./redeliver.ts";
 import { MODEL, review } from "./review.ts";
 import { loadStandardRules } from "./standard-rules.ts";
 import { readVersion } from "./version.ts";
@@ -19,6 +20,11 @@ const Config = z
     GITHUB_API_URL: z.url().default("https://api.github.com"),
     RULES_DIR: z.string().min(1).default("rules"),
     REVIEW_EFFORT: z.enum(["low", "medium", "high"]).default("medium"),
+    ALLOWED_OWNERS: z
+      .string()
+      .transform((list) => list.split(",").map((owner) => owner.trim().toLowerCase()))
+      .pipe(z.array(z.string().min(1, "owner をカンマ区切りで 1 つ以上書く")))
+      .optional(),
     APPCONFIG_AGENT_URL: z.url().default("http://localhost:2772"),
     APPCONFIG_APPLICATION: z.string().min(1).optional(),
     APPCONFIG_ENVIRONMENT: z.string().min(1).optional(),
@@ -43,10 +49,13 @@ export interface InvocationContext {
   getRemainingTimeInMillis(): number;
 }
 
-export type Handler = (
-  event: { Records: SqsRecord[] },
-  context: InvocationContext,
-) => Promise<{ batchItemFailures: { itemIdentifier: string }[] }>;
+export interface Handler {
+  (
+    event: { Records: SqsRecord[] },
+    context: InvocationContext,
+  ): Promise<{ batchItemFailures: { itemIdentifier: string }[] }>;
+  (event: { task: "redeliver" }, context: InvocationContext): Promise<Redelivered>;
+}
 
 export function createHandler(
   env: Record<string, string | undefined>,
@@ -90,6 +99,7 @@ export function createHandler(
 
   const deps: WorkerDeps = {
     appId: config.GITHUB_APP_ID,
+    allowedOwners: config.ALLOWED_OWNERS ?? null,
     model: MODEL,
     effort: config.REVIEW_EFFORT,
     version: readVersion(resolve(rulesDir, "..", "version")),
@@ -113,9 +123,20 @@ export function createHandler(
     log,
   };
 
-  return async (event, context) => {
-    const deadline = Date.now() + context.getRemainingTimeInMillis() - CLOSE_RESERVE_MS;
-    const failed = await processRecords(event.Records, deps, deadline);
-    return { batchItemFailures: failed.map((itemIdentifier) => ({ itemIdentifier })) };
+  const redeliver = async () => {
+    const privateKey = await parameter(config.GITHUB_APP_PRIVATE_KEY_PARAMETER);
+    const api = await hookApi(config.GITHUB_APP_ID, privateKey, config.GITHUB_API_URL);
+    return redeliverFailed(api, Date.now() - LOOKBACK_MS, log);
   };
+
+  const handle = async (event: { Records?: SqsRecord[]; task?: unknown }, context: InvocationContext) => {
+    if (event.Records) {
+      const deadline = Date.now() + context.getRemainingTimeInMillis() - CLOSE_RESERVE_MS;
+      const failed = await processRecords(event.Records, deps, deadline);
+      return { batchItemFailures: failed.map((itemIdentifier) => ({ itemIdentifier })) };
+    }
+    if (event.task === "redeliver") return redeliver();
+    throw new Error(`unknown event: ${Object.keys(event).join(", ")}`);
+  };
+  return handle as Handler;
 }

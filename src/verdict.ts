@@ -2,6 +2,7 @@ import type { Rule, Severity } from "./rules.ts";
 
 export type Verdict = "approve" | "needs_human";
 export type Conclusion = "success" | "action_required" | "neutral";
+export type Reason = "rule" | "model" | "no-rules" | "draft" | "inherited" | "kill-switch" | "error";
 
 export interface Finding {
   rule_id: string;
@@ -60,6 +61,17 @@ export function humanOutcome(reason: string): Outcome {
     conclusion: "action_required",
     title: TITLE.needs_human,
     summary: reason,
+    annotations: [],
+  };
+}
+
+export function mergeGroupOutcome(): Outcome {
+  return {
+    verdict: "approve",
+    conclusion: "success",
+    title: "merge queue は判定しない",
+    summary:
+      "merge queue が作ったコミットなので判定していない。queue に入った PR は、それぞれの PR で判定を終えている。",
     annotations: [],
   };
 }

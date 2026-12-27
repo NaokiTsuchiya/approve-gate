@@ -4,7 +4,7 @@ import { type CiParams, reports } from "./checks/ci-result.ts";
 import { ciParams, runChecks } from "./checks/index.ts";
 import { type Prior, withWorkflows } from "./delivery.ts";
 import { isFork, type PullRequest } from "./github.ts";
-import type { PullRequestContext, ReviewResult } from "./review.ts";
+import { NO_USAGE, type PullRequestContext, type ReviewResult, type Usage } from "./review.ts";
 import { type Mode, mergeRules, parseRepoConfig, type Rule } from "./rules.ts";
 import {
   type ChangedFile,
@@ -14,6 +14,7 @@ import {
   humanOutcome,
   inheritedOutcome,
   type Outcome,
+  type Reason,
 } from "./verdict.ts";
 import { applies } from "./when.ts";
 
@@ -33,7 +34,9 @@ export interface GateDeps {
 
 export interface GateResult {
   outcome: Outcome;
+  reasons: Reason[];
   costUsd: number;
+  usage: Usage;
   mode: Mode;
   rules: string[];
   cleared: string[];
@@ -72,7 +75,9 @@ async function readCi(
 export async function runGate(repository: string, pr: PullRequest, deps: GateDeps): Promise<GateResult> {
   if (pr.draft) {
     return {
+      reasons: ["draft"],
       costUsd: 0,
+      usage: NO_USAGE,
       mode: "enforce",
       rules: [],
       cleared: [],
@@ -133,7 +138,9 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       .slice(0, 32);
   if (rules.length === 0) {
     return {
+      reasons: ["no-rules"],
       costUsd: 0,
+      usage: NO_USAGE,
       mode: config.mode,
       rules: [],
       cleared: [],
@@ -158,6 +165,10 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
   const severityOf = new Map(rules.map((rule) => [rule.id, rule.severity]));
 
   const isDecisive = (findings: Finding[]) => findings.some((f) => severityOf.get(f.rule_id) !== "warning");
+  const reasonsOf = (findings: Finding[], humanReason: string | null): Reason[] => [
+    ...(isDecisive(findings) ? (["rule"] as const) : []),
+    ...(humanReason ? (["model"] as const) : []),
+  ];
   const ciRules = rules.filter((rule) => ciParams(rule));
   const checked = runChecks(
     rules.filter((rule) => !ciRules.includes(rule)),
@@ -172,7 +183,9 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       const read = await readCi(workflows, needs, deps);
       if ("waitingFor" in read) {
         return {
+          reasons: [],
           costUsd: 0,
+          usage: NO_USAGE,
           mode: config.mode,
           rules: [],
           cleared: [],
@@ -203,7 +216,9 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
       ? "機械のチェックで人に委ねることが決まったので、Claude には判定させていない。"
       : "機械のチェックだけで判定した。";
     return {
+      reasons: reasonsOf(checked, null),
       costUsd: 0,
+      usage: NO_USAGE,
       mode: config.mode,
       rules: ruleIds(checked),
       cleared: [],
@@ -223,7 +238,9 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
   const prior = await deps.inherit(fingerprint);
   if (prior) {
     return {
+      reasons: prior.conclusion === "success" ? [] : ["inherited"],
       costUsd: 0,
+      usage: NO_USAGE,
       mode: config.mode,
       rules: [],
       cleared: [],
@@ -250,7 +267,9 @@ export async function runGate(repository: string, pr: PullRequest, deps: GateDep
     ruleWarnings,
   });
   return {
+    reasons: reasonsOf(findings, result.needsHumanReason),
     costUsd: result.costUsd,
+    usage: result.usage,
     mode: config.mode,
     rules: ruleIds(findings),
     cleared: result.cleared,

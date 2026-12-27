@@ -20,9 +20,9 @@ flowchart TD
   L -->|check run とコメントを書く| GH
 ```
 
-1. PR が開かれる、push される、draft に戻される、base ブランチが付け替えられる、`approve-gate` で始まるラベルが付け外しされる、approve-gate の check run が Re-run される、または CI の workflow が終わると、GitHub App の webhook が EventBridge に届く
+1. PR が開かれる、push される、draft に戻される、base ブランチが付け替えられる、`approve-gate` で始まるラベルが付け外しされる、approve-gate の check run が Re-run される（「Re-run all checks」を含む）、または CI の workflow が終わると、GitHub App の webhook が EventBridge に届く
 2. EventBridge が webhook の署名を検証し、subscriber で SQS に流す
-3. Lambda が SQS から受け取り、次の場合は判定しない
+3. Lambda が SQS から受け取る。配信に PR が入っていない Re-run（fork の PR）は、そのコミットを head にする open な PR を探す。次の場合は判定しない
    - PR が閉じている
    - CI の完了で、それを待っている check run も、その CI の結果を使った判定もない
    - そのコミットがもう PR の最新でない（後から新しい push のイベントが来る）
@@ -89,6 +89,12 @@ check run は PR ではなくコミットに付き、required check はそのコ
 
 approve は、同じコミットの判定し直し（Re-run・ラベル・draft への切り替え）で結論が変わっても残る。ruleset が push で approve を外さない設定なら、古いコミットへの approve も残る。そのため、承認でない判定（人に委ねる・エラー・observe・draft・kill switch）のたびに、PR のレビューから gate の approve（マーカー付きの本文で、Bot が付けた `APPROVED`）を探して dismiss する。判定を書いた直後に落ちると approve が残るので、判定済みとして飛ばす配信でも、最新の check run が合格でなければ dismiss する。dismiss に失敗しても check run は `action_required` のままなので、gate の check を required にしていればマージは止まる。
 
+### merge queue
+
+merge queue は、queue に入った PR をまとめたコミットを作り、required check をそのコミットでもう一度求める（`merge_group` の `checks_requested`）。gate はこのコミットを判定せず、`external_id` を `merge-group` にした `success` の check run を付ける。queue に入れるのは required check を満たした PR だけなので、中身はそれぞれの PR で判定を終えている。
+
+check run はコミットに付くので、このコミットを head にする PR を開くと、その PR の required check も通って見える。開いた配信が届けば、`external_id` が判定済みの印でないので判定し直す。配信が再送されたときに PR の判定を上書きしないよう、open な PR の head になっているコミットには付けない。
+
 ### 人の側から止める
 
 | 手段 | 範囲 | 効果 |
@@ -115,6 +121,7 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 | EventBridge Webhook Events | GitHub からの受け口。署名を検証し、GitHub の制限（10 秒）以内に応答する |
 | SQS | Claude の判定には数十秒かかるので、受信と処理を切り離す。同じ PR の配信は 1 件ずつ順に渡す（並行に処理すると、古い状態を見た判定が新しい判定を上書きする） |
 | Lambda | gate 本体。同時実行数に上限をかけ、Claude API を並列で叩きすぎないようにする |
+| 定期実行（任意） | 同じ Lambda を `{"task": "redeliver"}` で 1 時間ごとに起動し、GitHub から届かなかった webhook を再配信させる |
 | SSM Parameter Store | Anthropic の API キーと App の秘密鍵 |
 
 利用額を数える置き場は持たない。上限は Anthropic 側（前払いのクレジットと、Console のワークスペースの上限）で決める。上限を超えると API がエラーを返し、gate は「人に委ねる」にする。上限を超えても PR は素通りしない。
@@ -125,15 +132,31 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 
 | `event` | 内容 |
 |---|---|
-| `verdict` | 判定 1 件。`repository`・`number`・`headSha`・`rerun`・`switch`・`mode`・`verdict`・`conclusion`・`rules`（当たったルールの id）・`cleared`（Claude が確かめて、反していないと返したルールの id）・`configSha`（設定を読んだ base ブランチのコミット）・`inheritedFrom`（判定を引き継いだ元のコミット。引き継いでいなければ null。引き継いだときは `rules` と `cleared` が空になる）・`model`（応答したモデル。Claude を呼んでいなければ null）・`effort`・`version`（gate のバージョン）・`author`・`authorType`・`fork`・`costUsd`・`durationMs` |
+| `verdict` | 判定 1 件。エラーで人に委ねたときも出す（`error` のログとは別に、check run を閉じた後に 1 件）。`repository`・`number`・`headSha`・`rerun`・`switch`・`mode`・`verdict`・`conclusion`・`reasons`（人に委ねた理由の種類。下の表）・`rules`（当たったルールの id）・`cleared`（Claude が確かめて、反していないと返したルールの id）・`configSha`（設定を読んだ base ブランチのコミット）・`inheritedFrom`（判定を引き継いだ元のコミット。引き継いでいなければ null。引き継いだときは `rules` と `cleared` が空になる）・`model`（応答したモデル。Claude を呼んでいなければ null）・`effort`・`version`（gate のバージョン）・`author`・`authorType`・`fork`・`costUsd`・`inputTokens`・`outputTokens`・`cacheReadTokens`・`cacheWriteTokens`（Claude の応答が返したトークン数。呼んでいなければ 0）・`durationMs`。エラーのときは、`mode` が null、`switch` は読めていなければ null、費用とトークン数は 0 になる |
 | `skipped` | 判定しなかった理由（`closed`・`superseded`・`already-reviewed`・`ci-unused`） |
+| `ignored` | 何もしなかった配信。`reason` は、`owner-not-allowed`（`ALLOWED_OWNERS` にない owner のリポジトリ。`owner` はその login）、`no-pull-request`（PR の入っていない Re-run で、そのコミットを head にする open な PR がない）、`merge-group-is-pull-head`（merge queue のコミットが open な PR の head でもある。`pulls` はその PR） |
+| `merge-group` | merge queue のコミットに、判定せずに `success` の check run を付けた |
 | `waiting` | CI の完了を待つので、check run を実行中のまま残した。`workflow` は待っている workflow |
 | `stale` | 判定の間に PR が変わったので、approve・dismiss・コメントをしなかった。`reason` は `head`・`base`・`closed` |
 | `retry` | 一時的な失敗なので SQS の再試行に回した。`receiveCount` はその配信の受信回数 |
 | `deferred` | 締め切りまでの時間が足りないので、処理せずに SQS に返したレコード |
 | `merged` | マージされた PR。`revertOf` は、GitHub の Revert ボタンが本文に書く `Reverts owner/repo#N` から読んだ、戻した PR の番号 |
 | `dismissed` | 取り下げた approve の id |
+| `redelivered` | 定期実行の結果。`seen` は読んだ webhook の配信の数、`redelivered` は再配信させた配信の id、`failed` は再配信の要求に失敗した配信の id |
+| `redeliver-error` | 再配信の要求の失敗。`delivery` はその配信の id |
 | `error`・`approve-error`・`dismiss-error`・`comment-error`・`recheck-error`・`delivery-error` | 失敗 |
+
+`reasons` は、承認のときは空で、人に委ねたときは次の種類が入る。
+
+| `reasons` | 人に委ねた理由 |
+|---|---|
+| `rule` | 重さが `human` のルールに当たった（機械のチェックか Claude） |
+| `model` | Claude が判断できないと返した、または Claude の応答を判定として読めなかった |
+| `no-rules` | 有効なルールが 1 つもない |
+| `draft` | draft なので判定していない |
+| `inherited` | 前のコミットの「人に委ねる」を引き継いだ |
+| `kill-switch` | kill switch で止めている |
+| `error` | 判定の途中でエラーになった |
 
 CloudWatch Logs Insights で数える例:
 
@@ -142,9 +165,17 @@ CloudWatch Logs Insights で数える例:
 filter event = "verdict"
 | stats count(*) as n, sum(costUsd) as usd by repository, mode, verdict
 
+# 人に委ねた理由の種類（エラーを含む）
+filter event = "verdict" and verdict = "needs_human"
+| stats count(*) by repository, reasons.0
+
 # 人に委ねた理由になったルール
 filter event = "verdict" and verdict = "needs_human"
 | stats count(*) by repository, rules.0
+
+# モデルごとのトークン数
+filter event = "verdict" and ispresent(model)
+| stats sum(inputTokens) as input, sum(outputTokens) as output, sum(cacheReadTokens) as cacheRead by model, effort
 
 # 戻された PR（承認していたかは verdict のログと repository・number で突き合わせる）
 filter event = "merged" and revertOf > 0
@@ -178,9 +209,10 @@ Claude の応答を待つ間に push されると、古いコミットのジョ�
 
 | ファイル | 内容 |
 |---|---|
-| `src/handler.ts` | Lambda の入口。SSM・GitHub App・Anthropic の client をつないで `worker.ts` に渡す |
+| `src/handler.ts` | Lambda の入口。SSM・GitHub App・Anthropic の client をつないで `worker.ts` に渡す。定期実行のイベントは `redeliver.ts` に渡す |
 | `src/worker.ts` | 1 件の配信の処理。スキップの判定、check run とコメントの書き込み、エラーのときの扱い（再試行に回すか、人に委ねるか） |
 | `src/errors.ts` | 待てば直る見込みのある失敗（`TransientError`） |
+| `src/redeliver.ts` | 届かなかった webhook の配信を探して、GitHub に再配信させる |
 | `src/flags.ts` | kill switch の feature flag。AppConfig Agent を読む OpenFeature の provider と、それを使う判定 |
 | `src/delivery.ts` | webhook の中身から、判定する PR とコミット、またはマージされた PR を取り出す。判定済みかどうかの照合 |
 | `src/gate.ts` | 設定の読み込み、機械のチェック、Claude の呼び出しの順序 |

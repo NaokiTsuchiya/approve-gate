@@ -148,6 +148,45 @@ test("a failed SSM read fails the record and is retried on the next delivery", (
     assert.deepEqual(asked, ["/gate/key", "/gate/key", "/gate/anthropic"]);
   }));
 
+const redeliver = { task: "redeliver" } as const;
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60 * 1000).toISOString();
+
+test("the scheduled task redelivers the webhook deliveries of the last three hours that never succeeded", () =>
+  withFakes(async ({ github, anthropic }) => {
+    const { ssm, asked } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const logs: Record<string, unknown>[] = [];
+    const handler = createHandler(env, ssm, (entry) => logs.push(entry));
+    github.addHookDelivery({ guid: "too-old", status: "Failed", delivered_at: minutesAgo(181) });
+    const lost = github.addHookDelivery({ guid: "lost", status: "Failed", delivered_at: minutesAgo(179) });
+    github.addHookDelivery({ guid: "fine", delivered_at: minutesAgo(5) });
+
+    assert.deepEqual(await handler(redeliver, context), { seen: 3, redelivered: [lost.id], failed: [] });
+    assert.deepEqual(logs, [{ event: "redelivered", seen: 3, redelivered: [lost.id], failed: [] }]);
+    assert.deepEqual(
+      github.hookDeliveries.filter((delivery) => delivery.redelivery).map((delivery) => delivery.guid),
+      ["lost"],
+    );
+    assert.deepEqual(asked, ["/gate/key"]);
+    assert.equal(anthropic.requests.length, 0);
+    assert.deepEqual(await handler(redeliver, context), { seen: 4, redelivered: [], failed: [] });
+  }));
+
+test("the scheduled task uses the configured GitHub API URL", () =>
+  withFakes(async ({ github, ghesPaths }) => {
+    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const handler = createHandler({ ...env, GITHUB_API_URL: GHES_API_URL }, ssm, () => {});
+    const lost = github.addHookDelivery({ guid: "lost", status: "Failed" });
+    assert.deepEqual((await handler(redeliver, context)).redelivered, [lost.id]);
+    assert.deepEqual(ghesPaths, ["/app/hook/deliveries", `/app/hook/deliveries/${lost.id}/attempts`]);
+  }));
+
+test("an event that is neither SQS records nor a known task is an error", async () => {
+  const { ssm } = store({});
+  const handler = createHandler(env, ssm, () => {}) as (event: unknown, context: unknown) => Promise<unknown>;
+  await assert.rejects(handler({ task: "rebuild", detail: {} }, context), /unknown event: task, detail/);
+  await assert.rejects(handler({}, context), /unknown event: $/);
+});
+
 test("an empty SSM parameter is an error, not an empty secret", () =>
   withFakes(async ({ github }) => {
     addPullRequest(github);
@@ -167,6 +206,25 @@ test("an invalid environment fails at start-up", () => {
   assert.throws(() => createHandler({ ...env, REVIEW_EFFORT: "max" }, ssm), /REVIEW_EFFORT/);
   assert.throws(() => createHandler({ ...env, GITHUB_API_URL: "not a url" }, ssm), /GITHUB_API_URL/);
 });
+
+test("only the owners on the allowlist are judged, whatever the case of their names", () =>
+  withFakes(async ({ github }) => {
+    addPullRequest(github);
+    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const run = async (owners: string) => {
+      const logs: Record<string, unknown>[] = [];
+      const handler = createHandler({ ...env, ALLOWED_OWNERS: owners }, ssm, (entry) => logs.push(entry));
+      assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), { batchItemFailures: [] });
+      return logs.map((l) => l.event);
+    };
+    assert.deepEqual(await run("someone, else"), ["ignored"]);
+    assert.deepEqual(github.issuedTokens, []);
+    assert.deepEqual(await run(" someone , O "), ["verdict"]);
+
+    for (const owners of ["", "o,,p", "o, "]) {
+      assert.throws(() => createHandler({ ...env, ALLOWED_OWNERS: owners }, ssm), /ALLOWED_OWNERS,\d owner を/);
+    }
+  }));
 
 test("logs go to stdout as JSON by default", (t) => {
   const lines: string[] = [];

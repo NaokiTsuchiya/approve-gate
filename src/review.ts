@@ -48,12 +48,22 @@ export interface PullRequestContext {
   ci: CiJob[];
 }
 
+export interface Usage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
+export const NO_USAGE: Usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+
 export interface ReviewResult {
   summary: string;
   findings: Finding[];
   needsHumanReason: string | null;
   cleared: string[];
   costUsd: number;
+  usage: Usage;
   model: string;
 }
 
@@ -111,13 +121,22 @@ export function buildUserPrompt(pr: PullRequestContext, nonce: string): string {
   ].join("\n");
 }
 
-export function costUsd(usage: Anthropic.Usage): number {
+export function tokens(usage: Anthropic.Usage): Usage {
+  return {
+    inputTokens: usage.input_tokens,
+    outputTokens: usage.output_tokens,
+    cacheReadTokens: usage.cache_read_input_tokens ?? 0,
+    cacheWriteTokens: usage.cache_creation_input_tokens ?? 0,
+  };
+}
+
+export function costUsd(usage: Usage): number {
   const m = 1_000_000;
   return (
-    (usage.input_tokens * PRICE_PER_MTOK.input +
-      usage.output_tokens * PRICE_PER_MTOK.output +
-      (usage.cache_creation_input_tokens ?? 0) * PRICE_PER_MTOK.cacheWrite +
-      (usage.cache_read_input_tokens ?? 0) * PRICE_PER_MTOK.cacheRead) /
+    (usage.inputTokens * PRICE_PER_MTOK.input +
+      usage.outputTokens * PRICE_PER_MTOK.output +
+      usage.cacheWriteTokens * PRICE_PER_MTOK.cacheWrite +
+      usage.cacheReadTokens * PRICE_PER_MTOK.cacheRead) /
     m
   );
 }
@@ -170,7 +189,8 @@ export async function review(
       throw retryable(error) ? new TransientError(String(error)) : error;
     });
 
-  const cost = costUsd(response.usage);
+  const usage = tokens(response.usage);
+  const cost = costUsd(usage);
   const parsed = parseReview(response, schema);
   if (typeof parsed === "string") {
     return {
@@ -179,6 +199,7 @@ export async function review(
       needsHumanReason: parsed,
       cleared: [],
       costUsd: cost,
+      usage,
       model: response.model,
     };
   }
@@ -194,6 +215,7 @@ export async function review(
     needsHumanReason: parsed.needs_human_reason,
     cleared: rules.map((rule) => rule.id).filter((id) => !hit.has(id)),
     costUsd: cost,
+    usage,
     model: response.model,
   };
 }

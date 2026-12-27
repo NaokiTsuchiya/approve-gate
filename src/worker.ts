@@ -6,8 +6,14 @@ import {
   jobFromDelivery,
   judgedId,
   latestCheck,
+  MERGE_GROUP_ID,
+  type MergeGroup,
   mergedFromDelivery,
+  mergeGroupFromDelivery,
   movedSince,
+  ownerFromDelivery,
+  type Rerequest,
+  rerequestWithoutPull,
   resumableCheck,
   type Skip,
   skipReason,
@@ -15,13 +21,14 @@ import {
 import { TransientError } from "./errors.ts";
 import { type GateDeps, type GateResult, runGate } from "./gate.ts";
 import { type GitHub, isFork, type PullRequest } from "./github.ts";
-import type { PullRequestContext, ReviewResult } from "./review.ts";
+import { NO_USAGE, type PullRequestContext, type ReviewResult } from "./review.ts";
 import type { Rule } from "./rules.ts";
 import {
   auditLines,
   COMMENT_MARKER,
   commentBody,
   humanOutcome,
+  mergeGroupOutcome,
   type Outcome,
   observed,
   shouldComment,
@@ -60,10 +67,11 @@ export interface Attempt {
 
 export interface WorkerDeps {
   appId: number;
+  allowedOwners: readonly string[] | null;
   model: string;
   effort: string;
   version: string;
-  github(job: Job): Promise<GitHubClient>;
+  github(target: Pick<Job, "owner" | "repo" | "installationId">): Promise<GitHubClient>;
   review(rules: Rule[], pr: PullRequestContext, deadline: number): Promise<ReviewResult>;
   standardRules: GateDeps["standardRules"];
   gateSwitch(repository: string): Promise<Switch>;
@@ -139,7 +147,9 @@ async function settle(
 }
 
 const STOPPED: GateResult = {
+  reasons: ["kill-switch"],
   costUsd: 0,
+  usage: NO_USAGE,
   mode: "enforce",
   rules: [],
   cleared: [],
@@ -171,8 +181,33 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
 
   const ids = checkIds(pr);
   const checkId = resumableCheck(pr, latest) ?? (await github.startCheck(CHECK_NAME, job.headSha, ids.started));
+  let gateSwitch: Switch | null = null;
+  const logVerdict = (outcome: Outcome, mode: string | null, result: Omit<GateResult, "outcome" | "mode">) =>
+    deps.log({
+      event: "verdict",
+      ...where(job),
+      rerun: job.rerun,
+      switch: gateSwitch,
+      mode,
+      verdict: outcome.verdict,
+      conclusion: outcome.conclusion,
+      reasons: result.reasons,
+      rules: result.rules,
+      cleared: result.cleared,
+      configSha: result.configSha,
+      inheritedFrom: result.inheritedFrom,
+      model: result.model,
+      effort: deps.effort,
+      version: deps.version,
+      author: pr.user.login,
+      authorType: pr.user.type,
+      fork: isFork(pr),
+      costUsd: result.costUsd,
+      ...result.usage,
+      durationMs: deps.now() - startedAt,
+    });
   try {
-    const gateSwitch = await deps.gateSwitch(`${job.owner}/${job.repo}`);
+    gateSwitch = await deps.gateSwitch(`${job.owner}/${job.repo}`);
     const result =
       gateSwitch === "off"
         ? STOPPED
@@ -217,27 +252,7 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
     await github.finishCheck(checkId, outcome, result.judged ? judgedId(pr, result.fingerprint) : null);
     const settled = await settle(github, job, pr, outcome, auditLines(audit), deps);
     if (settled && result.judged) await comment(github, job, outcome, deps);
-    deps.log({
-      event: "verdict",
-      ...where(job),
-      rerun: job.rerun,
-      switch: gateSwitch,
-      mode,
-      verdict: outcome.verdict,
-      conclusion: outcome.conclusion,
-      rules: result.rules,
-      cleared: result.cleared,
-      configSha: result.configSha,
-      inheritedFrom: result.inheritedFrom,
-      model: result.model,
-      effort: deps.effort,
-      version: deps.version,
-      author: pr.user.login,
-      authorType: pr.user.type,
-      fork: isFork(pr),
-      costUsd: result.costUsd,
-      durationMs: deps.now() - startedAt,
-    });
+    logVerdict(outcome, mode, result);
     return { verdict: outcome.verdict, costUsd: result.costUsd };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -249,8 +264,35 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
     const outcome = humanOutcome(`gate がエラーで止まった: ${message}\n\nやり直すときは check run の Re-run を使う。`);
     await github.finishCheck(checkId, outcome, ids.judged);
     if (await settle(github, job, pr, outcome, null, deps)) await comment(github, job, outcome, deps);
+    logVerdict(outcome, null, { ...STOPPED, reasons: ["error"] });
     return { error: message };
   }
+}
+
+async function pullOf(rerequest: Rerequest, messageId: string, deps: WorkerDeps): Promise<Job | null> {
+  const github = await deps.github(rerequest);
+  const [number] = await github.pullsWithHead(rerequest.headSha);
+  if (number !== undefined) return { ...rerequest, number };
+  const repository = `${rerequest.owner}/${rerequest.repo}`;
+  deps.log({ event: "ignored", messageId, repository, headSha: rerequest.headSha, reason: "no-pull-request" });
+  return null;
+}
+
+async function passMergeGroup(group: MergeGroup, deps: WorkerDeps): Promise<void> {
+  const at = { repository: `${group.owner}/${group.repo}`, headSha: group.headSha };
+  const github = await deps.github(group);
+  const pulls = await github.pullsWithHead(group.headSha);
+  if (pulls.length > 0) {
+    deps.log({ event: "ignored", ...at, reason: "merge-group-is-pull-head", pulls });
+    return;
+  }
+  const latest = latestCheck(await github.checks(CHECK_NAME, group.headSha, deps.appId));
+  const ours = latest?.external_id === MERGE_GROUP_ID ? latest : null;
+  if (ours?.status !== "completed") {
+    const id = ours?.id ?? (await github.startCheck(CHECK_NAME, group.headSha, MERGE_GROUP_ID));
+    await github.finishCheck(id, mergeGroupOutcome(), null);
+  }
+  deps.log({ event: "merge-group", ...at });
 }
 
 export async function processRecords(records: SqsRecord[], deps: WorkerDeps, deadline: number): Promise<string[]> {
@@ -262,9 +304,17 @@ export async function processRecords(records: SqsRecord[], deps: WorkerDeps, dea
       continue;
     }
     try {
+      const owner = ownerFromDelivery(record.body);
+      if (deps.allowedOwners && owner !== null && !deps.allowedOwners.includes(owner.toLowerCase())) {
+        deps.log({ event: "ignored", messageId: record.messageId, owner, reason: "owner-not-allowed" });
+        continue;
+      }
       const merged = mergedFromDelivery(record.body);
       if (merged) deps.log({ event: "merged", ...merged });
-      const job = jobFromDelivery(record.body);
+      const group = mergeGroupFromDelivery(record.body);
+      if (group) await passMergeGroup(group, deps);
+      const rerequest = rerequestWithoutPull(record.body);
+      const job = rerequest ? await pullOf(rerequest, record.messageId, deps) : jobFromDelivery(record.body);
       const receiveCount = Number(record.attributes?.ApproximateReceiveCount ?? 1);
       if (job) await processJob(job, deps, { receiveCount, deadline });
     } catch (error) {

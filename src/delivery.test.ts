@@ -9,7 +9,10 @@ import {
   judgedId,
   latestCheck,
   mergedFromDelivery,
+  mergeGroupFromDelivery,
   movedSince,
+  ownerFromDelivery,
+  rerequestWithoutPull,
   resumableCheck,
   skipReason,
   withWorkflows,
@@ -191,6 +194,100 @@ test("a check left running for this PR and base is picked up again", () => {
   assert.equal(resumableCheck(open, run("started:2:main", "in_progress", 8)), null);
   assert.equal(resumableCheck(open, run("judged:1:main", "in_progress", 8)), null);
   assert.equal(resumableCheck(open, null), null);
+});
+
+test("re-run of every check asks for the same job as a re-run of our own check run", () => {
+  const suite = { ...common, action: "rerequested", check_suite: { head_sha: "abc", pull_requests: [{ number: 9 }] } };
+  const expected = {
+    owner: "o",
+    repo: "infra",
+    number: 9,
+    installationId: 7,
+    headSha: "abc",
+    rerun: true,
+    carryFrom: [],
+  };
+  assert.deepEqual(jobFromDelivery(JSON.stringify(suite)), expected);
+  assert.deepEqual(
+    jobFromDelivery(JSON.stringify({ Data: suite, Metadata: { "x-github-event": "check_suite" } })),
+    expected,
+  );
+  assert.equal(rerequestWithoutPull(JSON.stringify(suite)), null);
+  assert.equal(jobFromDelivery(JSON.stringify({ ...suite, action: "requested" })), null);
+  assert.equal(jobFromDelivery(JSON.stringify({ ...suite, action: "completed" })), null);
+  assert.equal(jobFromDelivery(JSON.stringify({ ...suite, check_suite: { pull_requests: [{ number: 9 }] } })), null);
+  assert.equal(jobFromDelivery(JSON.stringify({ ...suite, installation: undefined })), null);
+  assert.equal(
+    jobFromDelivery(JSON.stringify({ ...common, action: "rerequested", check_run: suite.check_suite })),
+    null,
+  );
+});
+
+test("a re-run that names no pull request, as GitHub sends for a fork, is kept to be looked up by its commit", () => {
+  const expected = { owner: "o", repo: "infra", installationId: 7, headSha: "abc", rerun: true, carryFrom: [] };
+  const run = {
+    ...common,
+    action: "rerequested",
+    check_run: { name: "approve-gate", head_sha: "abc", pull_requests: [] },
+  };
+  const suite = { ...common, action: "rerequested", check_suite: { head_sha: "abc", pull_requests: [] } };
+  for (const payload of [run, suite]) {
+    assert.equal(jobFromDelivery(JSON.stringify(payload)), null);
+    assert.deepEqual(rerequestWithoutPull(JSON.stringify(payload)), expected);
+  }
+  assert.deepEqual(
+    rerequestWithoutPull(JSON.stringify({ Data: suite, Metadata: { "x-github-event": "check_suite" } })),
+    expected,
+  );
+});
+
+test("only a re-run without pull requests is looked up by its commit", () => {
+  const check = (pulls: unknown, name = "approve-gate") => ({
+    ...common,
+    action: "rerequested",
+    check_run: { name, head_sha: "abc", pull_requests: pulls },
+  });
+  for (const payload of [
+    check([{ number: 1 }]),
+    check([{ number: "1" }]),
+    check([{}]),
+    check(undefined),
+    check({}),
+    check([], "lint"),
+    { ...check([]), action: "created" },
+    { ...common, action: "opened", pull_request: pullRequest(1) },
+    {
+      ...common,
+      action: "completed",
+      workflow_run: { event: "pull_request", path: ".github/workflows/ci.yml", head_sha: "abc", pull_requests: [] },
+    },
+    { ...common, action: "checks_requested", merge_group: { head_sha: "abc" } },
+  ]) {
+    assert.equal(rerequestWithoutPull(JSON.stringify(payload)), null, JSON.stringify(payload));
+  }
+  assert.equal(jobFromDelivery(JSON.stringify(check([{ number: "1" }]))), null);
+  assert.equal(jobFromDelivery(JSON.stringify(check([{}]))), null);
+});
+
+test("a merge group that asks for checks is read with its commit", () => {
+  const group = { ...common, action: "checks_requested", merge_group: { head_sha: "queue", base_sha: "main" } };
+  const expected = { owner: "o", repo: "infra", installationId: 7, headSha: "queue" };
+  assert.deepEqual(mergeGroupFromDelivery(JSON.stringify(group)), expected);
+  assert.deepEqual(
+    mergeGroupFromDelivery(JSON.stringify({ Data: group, Metadata: { "x-github-event": "merge_group" } })),
+    expected,
+  );
+  assert.equal(jobFromDelivery(JSON.stringify(group)), null);
+  for (const payload of [
+    { ...group, action: "destroyed" },
+    { ...group, merge_group: {} },
+    { ...group, installation: undefined },
+    { ...group, repository: { name: "infra" } },
+    { ...common, action: "checks_requested", pull_request: pullRequest(1) },
+    { Data: group, Metadata: { "x-github-event": "pull_request" } },
+  ]) {
+    assert.equal(mergeGroupFromDelivery(JSON.stringify(payload)), null, JSON.stringify(payload));
+  }
 });
 
 test("a pull_request delivery without an action is ignored", () => {
@@ -406,4 +503,13 @@ test("the end of a workflow matters only to a waiting check or a verdict that us
   const unrelated = { id: 1, status: "completed", external_id: `judged:12:${lookalike}.x:f` };
   assert.equal(skipReason(ended, base, unrelated), "ci-unused");
   assert.equal(skipReason({ ...ended, headSha: "old" }, pr, null), "superseded");
+});
+
+test("the owner of the repository is read from any delivery that has one", () => {
+  const merged = { ...common, action: "closed", pull_request: { number: 8, merged: true } };
+  assert.equal(ownerFromDelivery(JSON.stringify(merged)), "o");
+  assert.equal(ownerFromDelivery(JSON.stringify({ Data: JSON.stringify(merged), Metadata: {} })), "o");
+  assert.equal(ownerFromDelivery(JSON.stringify({ action: "labeled" })), null);
+  assert.equal(ownerFromDelivery(JSON.stringify({ repository: { name: "infra", owner: {} } })), null);
+  assert.equal(ownerFromDelivery("[]"), null);
 });
