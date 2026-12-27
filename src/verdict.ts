@@ -2,6 +2,7 @@ import type { Rule, Severity } from "./rules.ts";
 
 export type Verdict = "approve" | "needs_human";
 export type Conclusion = "success" | "action_required" | "neutral";
+export type Reason = "rule" | "model" | "no-rules" | "draft" | "inherited" | "kill-switch" | "error";
 
 export interface Finding {
   rule_id: string;

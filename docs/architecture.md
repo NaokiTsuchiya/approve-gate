@@ -125,7 +125,7 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 
 | `event` | 内容 |
 |---|---|
-| `verdict` | 判定 1 件。`repository`・`number`・`headSha`・`rerun`・`switch`・`mode`・`verdict`・`conclusion`・`rules`（当たったルールの id）・`cleared`（Claude が確かめて、反していないと返したルールの id）・`configSha`（設定を読んだ base ブランチのコミット）・`inheritedFrom`（判定を引き継いだ元のコミット。引き継いでいなければ null。引き継いだときは `rules` と `cleared` が空になる）・`model`（応答したモデル。Claude を呼んでいなければ null）・`effort`・`version`（gate のバージョン）・`author`・`authorType`・`fork`・`costUsd`・`durationMs` |
+| `verdict` | 判定 1 件。エラーで人に委ねたときも出す（`error` のログとは別に、check run を閉じた後に 1 件）。`repository`・`number`・`headSha`・`rerun`・`switch`・`mode`・`verdict`・`conclusion`・`reasons`（人に委ねた理由の種類。下の表）・`rules`（当たったルールの id）・`cleared`（Claude が確かめて、反していないと返したルールの id）・`configSha`（設定を読んだ base ブランチのコミット）・`inheritedFrom`（判定を引き継いだ元のコミット。引き継いでいなければ null。引き継いだときは `rules` と `cleared` が空になる）・`model`（応答したモデル。Claude を呼んでいなければ null）・`effort`・`version`（gate のバージョン）・`author`・`authorType`・`fork`・`costUsd`・`inputTokens`・`outputTokens`・`cacheReadTokens`・`cacheWriteTokens`（Claude の応答が返したトークン数。呼んでいなければ 0）・`durationMs`。エラーのときは、`mode` が null、`switch` は読めていなければ null、費用とトークン数は 0 になる |
 | `skipped` | 判定しなかった理由（`closed`・`superseded`・`already-reviewed`・`ci-unused`） |
 | `waiting` | CI の完了を待つので、check run を実行中のまま残した。`workflow` は待っている workflow |
 | `stale` | 判定の間に PR が変わったので、approve・dismiss・コメントをしなかった。`reason` は `head`・`base`・`closed` |
@@ -135,6 +135,18 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 | `dismissed` | 取り下げた approve の id |
 | `error`・`approve-error`・`dismiss-error`・`comment-error`・`recheck-error`・`delivery-error` | 失敗 |
 
+`reasons` は、承認のときは空で、人に委ねたときは次の種類が入る。
+
+| `reasons` | 人に委ねた理由 |
+|---|---|
+| `rule` | 重さが `human` のルールに当たった（機械のチェックか Claude） |
+| `model` | Claude が判断できないと返した、または Claude の応答を判定として読めなかった |
+| `no-rules` | 有効なルールが 1 つもない |
+| `draft` | draft なので判定していない |
+| `inherited` | 前のコミットの「人に委ねる」を引き継いだ |
+| `kill-switch` | kill switch で止めている |
+| `error` | 判定の途中でエラーになった |
+
 CloudWatch Logs Insights で数える例:
 
 ```
@@ -142,9 +154,17 @@ CloudWatch Logs Insights で数える例:
 filter event = "verdict"
 | stats count(*) as n, sum(costUsd) as usd by repository, mode, verdict
 
+# 人に委ねた理由の種類（エラーを含む）
+filter event = "verdict" and verdict = "needs_human"
+| stats count(*) by repository, reasons.0
+
 # 人に委ねた理由になったルール
 filter event = "verdict" and verdict = "needs_human"
 | stats count(*) by repository, rules.0
+
+# モデルごとのトークン数
+filter event = "verdict" and ispresent(model)
+| stats sum(inputTokens) as input, sum(outputTokens) as output, sum(cacheReadTokens) as cacheRead by model, effort
 
 # 戻された PR（承認していたかは verdict のログと repository・number で突き合わせる）
 filter event = "merged" and revertOf > 0

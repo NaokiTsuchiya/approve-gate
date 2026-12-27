@@ -2,6 +2,7 @@ import type { FakePullRequest } from "../fakes/github.ts";
 import { withFakes } from "../fakes/msw.ts";
 import { withWorkflows } from "../src/delivery.ts";
 import { GitHub } from "../src/github.ts";
+import { NO_USAGE } from "../src/review.ts";
 import { loadStandardRules } from "../src/standard-rules.ts";
 import { GATE_CONFIG_PATH } from "../src/verdict.ts";
 import { type GitHubClient, processRecords, type WorkerDeps } from "../src/worker.ts";
@@ -289,6 +290,7 @@ export function record(seed: number): Promise<Trace> {
           needsHumanReason: null,
           cleared: [],
           costUsd: 0,
+          usage: NO_USAGE,
           model: "model",
         };
       },

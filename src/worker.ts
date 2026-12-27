@@ -15,7 +15,7 @@ import {
 import { TransientError } from "./errors.ts";
 import { type GateDeps, type GateResult, runGate } from "./gate.ts";
 import { type GitHub, isFork, type PullRequest } from "./github.ts";
-import type { PullRequestContext, ReviewResult } from "./review.ts";
+import { NO_USAGE, type PullRequestContext, type ReviewResult } from "./review.ts";
 import type { Rule } from "./rules.ts";
 import {
   auditLines,
@@ -139,7 +139,9 @@ async function settle(
 }
 
 const STOPPED: GateResult = {
+  reasons: ["kill-switch"],
   costUsd: 0,
+  usage: NO_USAGE,
   mode: "enforce",
   rules: [],
   cleared: [],
@@ -171,8 +173,33 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
 
   const ids = checkIds(pr);
   const checkId = resumableCheck(pr, latest) ?? (await github.startCheck(CHECK_NAME, job.headSha, ids.started));
+  let gateSwitch: Switch | null = null;
+  const logVerdict = (outcome: Outcome, mode: string | null, result: Omit<GateResult, "outcome" | "mode">) =>
+    deps.log({
+      event: "verdict",
+      ...where(job),
+      rerun: job.rerun,
+      switch: gateSwitch,
+      mode,
+      verdict: outcome.verdict,
+      conclusion: outcome.conclusion,
+      reasons: result.reasons,
+      rules: result.rules,
+      cleared: result.cleared,
+      configSha: result.configSha,
+      inheritedFrom: result.inheritedFrom,
+      model: result.model,
+      effort: deps.effort,
+      version: deps.version,
+      author: pr.user.login,
+      authorType: pr.user.type,
+      fork: isFork(pr),
+      costUsd: result.costUsd,
+      ...result.usage,
+      durationMs: deps.now() - startedAt,
+    });
   try {
-    const gateSwitch = await deps.gateSwitch(`${job.owner}/${job.repo}`);
+    gateSwitch = await deps.gateSwitch(`${job.owner}/${job.repo}`);
     const result =
       gateSwitch === "off"
         ? STOPPED
@@ -217,27 +244,7 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
     await github.finishCheck(checkId, outcome, result.judged ? judgedId(pr, result.fingerprint) : null);
     const settled = await settle(github, job, pr, outcome, auditLines(audit), deps);
     if (settled && result.judged) await comment(github, job, outcome, deps);
-    deps.log({
-      event: "verdict",
-      ...where(job),
-      rerun: job.rerun,
-      switch: gateSwitch,
-      mode,
-      verdict: outcome.verdict,
-      conclusion: outcome.conclusion,
-      rules: result.rules,
-      cleared: result.cleared,
-      configSha: result.configSha,
-      inheritedFrom: result.inheritedFrom,
-      model: result.model,
-      effort: deps.effort,
-      version: deps.version,
-      author: pr.user.login,
-      authorType: pr.user.type,
-      fork: isFork(pr),
-      costUsd: result.costUsd,
-      durationMs: deps.now() - startedAt,
-    });
+    logVerdict(outcome, mode, result);
     return { verdict: outcome.verdict, costUsd: result.costUsd };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -249,6 +256,7 @@ export async function processJob(job: Job, deps: WorkerDeps, attempt: Attempt): 
     const outcome = humanOutcome(`gate がエラーで止まった: ${message}\n\nやり直すときは check run の Re-run を使う。`);
     await github.finishCheck(checkId, outcome, ids.judged);
     if (await settle(github, job, pr, outcome, null, deps)) await comment(github, job, outcome, deps);
+    logVerdict(outcome, null, { ...STOPPED, reasons: ["error"] });
     return { error: message };
   }
 }

@@ -4,7 +4,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { Scenario } from "../fakes/anthropic.ts";
 import { withFakes } from "../fakes/msw.ts";
 import { TransientError } from "./errors.ts";
-import { buildSystemPrompt, buildUserPrompt, costUsd, type PullRequestContext, review } from "./review.ts";
+import { buildSystemPrompt, buildUserPrompt, costUsd, type PullRequestContext, review, tokens } from "./review.ts";
 import type { Rule } from "./rules.ts";
 
 test("system prompt lists every rule with its id and severity", () => {
@@ -82,7 +82,7 @@ test("cost prices each kind of token", () => {
     cache_creation_input_tokens: 1_000_000,
     cache_read_input_tokens: 1_000_000,
   } as never;
-  assert.equal(costUsd(usage), 4 + 20 + 5 + 0.2);
+  assert.equal(costUsd(tokens(usage)), 4 + 20 + 5 + 0.2);
 });
 
 test("cost treats missing cache counts as zero", () => {
@@ -92,17 +92,24 @@ test("cost treats missing cache counts as zero", () => {
     cache_creation_input_tokens: null,
     cache_read_input_tokens: null,
   } as never;
-  assert.equal(costUsd(usage), 4);
+  assert.deepEqual(tokens(usage), { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+  assert.equal(costUsd(tokens(usage)), 4);
 });
 
 test("cost counts cache reads and writes separately", () => {
   const usage = {
     input_tokens: 1_000_000,
     output_tokens: 100_000,
-    cache_creation_input_tokens: 0,
+    cache_creation_input_tokens: 3,
     cache_read_input_tokens: 1_000_000,
   } as never;
-  assert.equal(costUsd(usage), 4 + 2 + 0.2);
+  assert.deepEqual(tokens(usage), {
+    inputTokens: 1_000_000,
+    outputTokens: 100_000,
+    cacheReadTokens: 1_000_000,
+    cacheWriteTokens: 3,
+  });
+  assert.equal(costUsd({ ...tokens(usage), cacheWriteTokens: 0 }), 4 + 2 + 0.2);
 });
 
 const rules: Rule[] = [{ id: "r1", title: "T", severity: "human", locked: false, body: "B", source: "standard" }];
@@ -131,6 +138,12 @@ test("review sends the rules as a cached system prompt and asks for structured o
     const result = await review(client(), rules, context, "medium", unlimited);
     assert.deepEqual(result.findings, []);
     assert.equal(result.costUsd, 0.18);
+    assert.deepEqual(result.usage, {
+      inputTokens: 30_000,
+      outputTokens: 3_000,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    });
     assert.equal(result.model, "claude-opus-5-5");
     const [request] = anthropic.requests;
     assert.ok(request);
@@ -286,6 +299,7 @@ for (const [name, scenario, reason] of [
         needsHumanReason: reason,
         cleared: [],
         costUsd: 0.18,
+        usage: { inputTokens: 30_000, outputTokens: 3_000, cacheReadTokens: 0, cacheWriteTokens: 0 },
         model: "claude-opus-5-5",
       });
     }));

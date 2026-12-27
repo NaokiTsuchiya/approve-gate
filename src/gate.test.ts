@@ -4,7 +4,7 @@ import type { CiJob, LabelEvent } from "./checks/checker.ts";
 import type { Prior } from "./delivery.ts";
 import { type GateDeps, runGate } from "./gate.ts";
 import type { PullRequest } from "./github.ts";
-import type { PullRequestContext } from "./review.ts";
+import { NO_USAGE, type PullRequestContext, type ReviewResult } from "./review.ts";
 import type { Rule } from "./rules.ts";
 import type { ChangedFile } from "./verdict.ts";
 
@@ -134,7 +134,15 @@ function setup(options: Options = {}) {
       calls.body = context.body;
       calls.context = context;
       calls.reviewedRules = rules.map((rule) => rule.id);
-      return { summary: "ok", findings: [], needsHumanReason: null, cleared: [], costUsd: 0.1, model: "claude-test" };
+      return {
+        summary: "ok",
+        findings: [],
+        needsHumanReason: null,
+        cleared: [],
+        costUsd: 0.1,
+        usage: { inputTokens: 11, outputTokens: 7, cacheReadTokens: 5, cacheWriteTokens: 3 },
+        model: "claude-test",
+      };
     },
   };
   return { pr, deps, calls };
@@ -146,6 +154,8 @@ test("clean PR is approved, reads config from the tip of the base branch and rep
   assert.equal(result.outcome.conclusion, "success");
   assert.equal(result.outcome.summary, "ok");
   assert.equal(result.costUsd, 0.1);
+  assert.deepEqual(result.usage, { inputTokens: 11, outputTokens: 7, cacheReadTokens: 5, cacheWriteTokens: 3 });
+  assert.deepEqual(result.reasons, []);
   assert.equal(result.judged, true);
   assert.equal(calls.tipOf, "main");
   assert.equal(calls.configRef, "tip-of-base");
@@ -156,7 +166,9 @@ test("clean PR is approved, reads config from the tip of the base branch and rep
 test("draft PRs are not reviewed", async () => {
   const { pr, deps, calls } = setup({ pr: { draft: true } });
   assert.deepEqual(await runGate("o/r", pr, deps), {
+    reasons: ["draft"],
     costUsd: 0,
+    usage: NO_USAGE,
     mode: "enforce",
     rules: [],
     cleared: [],
@@ -324,7 +336,9 @@ test("a verdict judged on the same fingerprint is carried over instead of callin
   const machine = standard.filter((rule) => rule.check).map((rule) => rule.id);
   const again = setup({ prior: { conclusion: "action_required", summary: "前の要約", from: "old" } });
   assert.deepEqual(await runGate("o/r", again.pr, again.deps), {
+    reasons: ["inherited"],
     costUsd: 0,
+    usage: NO_USAGE,
     mode: "enforce",
     rules: [],
     cleared: [],
@@ -417,7 +431,9 @@ test("a PR with no rule at all goes to a human", async () => {
   assert.match(result.fingerprint ?? "", /^[0-9a-f]{32}$/);
   assert.deepEqual(calls.fingerprints, []);
   assert.deepEqual(result, {
+    reasons: ["no-rules"],
     costUsd: 0,
+    usage: NO_USAGE,
     mode: "observe",
     rules: [],
     cleared: [],
@@ -563,6 +579,7 @@ test("the result lists each rule that was hit once, from checks and the model", 
     needsHumanReason: null,
     cleared: ["other"],
     costUsd: 0,
+    usage: NO_USAGE,
     model: "claude-test",
   });
   const judged = await runGate("o/r", pr, deps);
@@ -572,6 +589,30 @@ test("the result lists each rule that was hit once, from checks and the model", 
   const decided = await runGate("o/r", checksOnly.pr, checksOnly.deps);
   assert.deepEqual(decided.rules, ["complete-diff", "diff-size"]);
   assert.deepEqual(decided.cleared, []);
+});
+
+test("the result says what kind of reason hands the PR to a human", async () => {
+  const reasons = async (
+    review: Partial<ReviewResult>,
+    options: Parameters<typeof setup>[0] = {},
+  ): Promise<string[]> => {
+    const { pr, deps } = setup(options);
+    const clean = await deps.review([], {} as never);
+    deps.review = async () => ({ ...clean, ...review });
+    return (await runGate("o/r", pr, deps)).reasons;
+  };
+  const hit = { rule_id: "s", path: "a.ts", line: 1, message: "m" };
+  const todo = [{ filename: "a.ts", additions: 1, deletions: 0, patch: "@@ -1,0 +1 @@\n+// TODO" }];
+  const key = [{ filename: "k.pem", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+-----BEGIN PRIVATE KEY-----" }];
+
+  assert.deepEqual(await reasons({ findings: [hit] }), ["rule"]);
+  assert.deepEqual(await reasons({ needsHumanReason: "読めない" }), ["model"]);
+  assert.deepEqual(await reasons({ findings: [hit], needsHumanReason: "読めない" }), ["rule", "model"]);
+  assert.deepEqual(await reasons({}, { changed: todo }), []);
+  assert.deepEqual(await reasons({}, { changed: key }), ["rule"]);
+  assert.deepEqual(await reasons({}, { prior: { conclusion: "success", summary: "ok", from: "old" } }), []);
+  const machine = standard.filter((rule) => rule.check);
+  assert.deepEqual(await reasons({}, { standardRules: () => machine }), []);
 });
 
 const PLAN = '{"version":1,"hasChanges":false,"risk":"LOW","reasons":[]}';
@@ -588,7 +629,9 @@ test("a rule on the CI waits for the workflow before calling the model", async (
   const { pr, deps, calls } = setup({ config: ciConfig(ciRule("plan", "ci.yml")) });
   const result = await runGate("o/r", pr, deps);
   assert.deepEqual(result, {
+    reasons: [],
     costUsd: 0,
+    usage: NO_USAGE,
     mode: "enforce",
     rules: [],
     cleared: [],

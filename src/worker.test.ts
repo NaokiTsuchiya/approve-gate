@@ -4,7 +4,7 @@ import type { LabelEvent } from "./checks/checker.ts";
 import type { CheckRun, Job } from "./delivery.ts";
 import { TransientError } from "./errors.ts";
 import type { PullRequest } from "./github.ts";
-import type { ReviewResult } from "./review.ts";
+import { NO_USAGE, type ReviewResult } from "./review.ts";
 import type { Outcome } from "./verdict.ts";
 import {
   type Attempt,
@@ -138,7 +138,15 @@ function setup(options: FakeOptions = {}) {
       shared.push(context.sharedWith);
       return options.review
         ? options.review()
-        : { summary: "ok", findings: [], needsHumanReason: null, cleared: ["s"], costUsd: 0.2, model: "claude-test" };
+        : {
+            summary: "ok",
+            findings: [],
+            needsHumanReason: null,
+            cleared: ["s"],
+            costUsd: 0.2,
+            usage: { inputTokens: 11, outputTokens: 7, cacheReadTokens: 5, cacheWriteTokens: 3 },
+            model: "claude-test",
+          };
     },
     standardRules: () => [{ id: "s", title: "S", severity: "human", locked: false, body: "", source: "standard" }],
     gateSwitch: options.gateSwitch ?? (async () => "on"),
@@ -200,6 +208,7 @@ test("findings are reported on the check run and as a comment", async () => {
       needsHumanReason: null,
       cleared: [],
       costUsd: 0.2,
+      usage: NO_USAGE,
       model: "claude-test",
     }),
   });
@@ -310,6 +319,34 @@ test("a failing review closes the check run as needing a human instead of retryi
   assert.deepEqual(events, ["start", "finish", "dismiss"]);
   assert.deepEqual(logs, [
     { event: "error", repository: "o/r", number: 1, headSha: "head", error: "credit balance is too low" },
+    {
+      event: "verdict",
+      repository: "o/r",
+      number: 1,
+      headSha: "head",
+      rerun: false,
+      switch: "on",
+      mode: null,
+      verdict: "needs_human",
+      conclusion: "action_required",
+      reasons: ["error"],
+      rules: [],
+      cleared: [],
+      configSha: null,
+      inheritedFrom: null,
+      model: null,
+      effort: "medium",
+      version: "v1",
+      author: "a",
+      authorType: "User",
+      fork: false,
+      costUsd: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      durationMs: 250,
+    },
   ]);
   assert.equal(finished[0]?.conclusion, "action_required");
   assert.match(finished[0]?.summary, /credit balance is too low/);
@@ -325,6 +362,7 @@ test("a failing comment does not fail the job", async () => {
       needsHumanReason: "unclear",
       cleared: [],
       costUsd: 0,
+      usage: NO_USAGE,
       model: "claude-test",
     }),
   });
@@ -372,6 +410,7 @@ test("observe mode records the verdict on a neutral check run without approving 
       needsHumanReason: "unclear",
       cleared: [],
       costUsd: 0,
+      usage: NO_USAGE,
       model: "claude-test",
     }),
   });
@@ -395,6 +434,7 @@ test("each verdict is logged as one structured entry", async () => {
       mode: "enforce",
       verdict: "approve",
       conclusion: "success",
+      reasons: [],
       rules: [],
       cleared: ["s"],
       configSha: "tip-of-base",
@@ -406,6 +446,10 @@ test("each verdict is logged as one structured entry", async () => {
       authorType: "Bot",
       fork: false,
       costUsd: 0.2,
+      inputTokens: 11,
+      outputTokens: 7,
+      cacheReadTokens: 5,
+      cacheWriteTokens: 3,
       durationMs: 250,
     },
   ]);
@@ -417,11 +461,13 @@ test("each verdict is logged as one structured entry", async () => {
       needsHumanReason: null,
       cleared: [],
       costUsd: 0.1,
+      usage: NO_USAGE,
       model: "claude-test",
     }),
   });
   await processJob(job, human.deps);
   assert.deepEqual(human.logs[0]?.rules, ["s"]);
+  assert.deepEqual(human.logs[0]?.reasons, ["rule"]);
   assert.equal(human.logs[0]?.conclusion, "action_required");
 });
 
@@ -567,6 +613,7 @@ test("the kill switch stops the gate without calling the model", async () => {
   assert.equal(off.comments.length, 1);
   assert.equal(off.logs[0]?.switch, "off");
   assert.deepEqual(off.logs[0]?.rules, []);
+  assert.deepEqual(off.logs[0]?.reasons, ["kill-switch"]);
   assert.deepEqual(off.logs[0]?.cleared, []);
   assert.equal(off.logs[0]?.mode, "enforce");
 });
@@ -581,7 +628,7 @@ test("the switch can force observe mode on every repository", async () => {
 });
 
 test("a switch that cannot be read hands the PR to a human", async () => {
-  const { deps, finished, reviewed } = setup({
+  const { deps, finished, reviewed, logs } = setup({
     gateSwitch: async () => {
       throw new Error("switch unreadable");
     },
@@ -589,6 +636,24 @@ test("a switch that cannot be read hands the PR to a human", async () => {
   assert.deepEqual(await processJob(job, deps), { error: "switch unreadable" });
   assert.deepEqual(reviewed, []);
   assert.equal(finished[0]?.conclusion, "action_required");
+  assert.deepEqual(
+    logs.map((entry) => [entry.event, entry.switch, entry.reasons]),
+    [
+      ["error", undefined, undefined],
+      ["verdict", null, ["error"]],
+    ],
+  );
+});
+
+test("an error is counted as a verdict only once its check run is closed", async () => {
+  const { deps, logs } = setup({ review: () => fail("down") });
+  const github = await deps.github(job);
+  github.finishCheck = () => fail("checks down");
+  await assert.rejects(processJob(job, deps), /checks down/);
+  assert.deepEqual(
+    logs.map((entry) => entry.event),
+    ["error"],
+  );
 });
 
 test("skips are logged with their reason", async () => {
@@ -608,6 +673,7 @@ test("a verdict other than approve dismisses the gate's earlier approvals", asyn
       needsHumanReason: "unclear",
       cleared: [],
       costUsd: 0,
+      usage: NO_USAGE,
       model: "claude-test",
     }),
   });
@@ -630,6 +696,7 @@ test("nothing is logged when there was no approval to dismiss, and an approval d
       needsHumanReason: "x",
       cleared: [],
       costUsd: 0,
+      usage: NO_USAGE,
       model: "claude-test",
     }),
   });
@@ -649,6 +716,7 @@ test("a failed dismissal is logged and does not change the check run", async () 
       needsHumanReason: "x",
       cleared: [],
       costUsd: 0,
+      usage: NO_USAGE,
       model: "claude-test",
     }),
   });
@@ -702,6 +770,7 @@ const unclear = async () => ({
   needsHumanReason: "unclear",
   cleared: [],
   costUsd: 0,
+  usage: NO_USAGE,
   model: "claude-test",
 });
 
@@ -727,7 +796,8 @@ test("a PR that moved while it was judged gets its check run closed and nothing 
     assert.deepEqual(await processJob(job, failed.deps), { error: "down" });
     assert.deepEqual(failed.events, ["start", "finish"]);
     assert.deepEqual(failed.comments, []);
-    assert.deepEqual(failed.logs.at(-1), { event: "stale", repository: "o/r", number: 1, headSha: "head", reason });
+    assert.deepEqual(failed.logs.at(-2), { event: "stale", repository: "o/r", number: 1, headSha: "head", reason });
+    assert.deepEqual([failed.logs.at(-1)?.event, failed.logs.at(-1)?.reasons], ["verdict", ["error"]]);
   }
 });
 
