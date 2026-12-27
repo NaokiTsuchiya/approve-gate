@@ -19,6 +19,11 @@ const Config = z
     GITHUB_API_URL: z.url().default("https://api.github.com"),
     RULES_DIR: z.string().min(1).default("rules"),
     REVIEW_EFFORT: z.enum(["low", "medium", "high"]).default("medium"),
+    ALLOWED_OWNERS: z
+      .string()
+      .transform((list) => list.split(",").map((owner) => owner.trim().toLowerCase()))
+      .pipe(z.array(z.string().min(1, "owner をカンマ区切りで 1 つ以上書く")))
+      .optional(),
     APPCONFIG_AGENT_URL: z.url().default("http://localhost:2772"),
     APPCONFIG_APPLICATION: z.string().min(1).optional(),
     APPCONFIG_ENVIRONMENT: z.string().min(1).optional(),
@@ -90,6 +95,7 @@ export function createHandler(
 
   const deps: WorkerDeps = {
     appId: config.GITHUB_APP_ID,
+    allowedOwners: config.ALLOWED_OWNERS ?? null,
     model: MODEL,
     effort: config.REVIEW_EFFORT,
     version: readVersion(resolve(rulesDir, "..", "version")),

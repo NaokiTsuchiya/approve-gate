@@ -84,6 +84,13 @@ function eventOf(event: unknown, payload: unknown): unknown {
   return ["check_run", "workflow_run"].find((key) => key in payload) ?? "pull_request";
 }
 
+const Owned = z.object({ repository: Repository });
+
+export function ownerFromDelivery(body: string): string | null {
+  const parsed = Owned.safeParse(unwrap(body).payload);
+  return parsed.success ? parsed.data.repository.owner.login : null;
+}
+
 function carryFrom(action: string, headSha: string, before: string | undefined): string[] {
   if (action === "reopened") return [headSha];
   if (action === "synchronize") return before === undefined ? [headSha] : [headSha, before];

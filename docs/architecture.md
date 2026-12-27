@@ -127,6 +127,7 @@ gate が PR に対して行うのは、check run とコメントを書くこと�
 |---|---|
 | `verdict` | 判定 1 件。エラーで人に委ねたときも出す（`error` のログとは別に、check run を閉じた後に 1 件）。`repository`・`number`・`headSha`・`rerun`・`switch`・`mode`・`verdict`・`conclusion`・`reasons`（人に委ねた理由の種類。下の表）・`rules`（当たったルールの id）・`cleared`（Claude が確かめて、反していないと返したルールの id）・`configSha`（設定を読んだ base ブランチのコミット）・`inheritedFrom`（判定を引き継いだ元のコミット。引き継いでいなければ null。引き継いだときは `rules` と `cleared` が空になる）・`model`（応答したモデル。Claude を呼んでいなければ null）・`effort`・`version`（gate のバージョン）・`author`・`authorType`・`fork`・`costUsd`・`inputTokens`・`outputTokens`・`cacheReadTokens`・`cacheWriteTokens`（Claude の応答が返したトークン数。呼んでいなければ 0）・`durationMs`。エラーのときは、`mode` が null、`switch` は読めていなければ null、費用とトークン数は 0 になる |
 | `skipped` | 判定しなかった理由（`closed`・`superseded`・`already-reviewed`・`ci-unused`） |
+| `ignored` | `ALLOWED_OWNERS` にない owner のリポジトリからの配信なので、何もしなかった。`owner` はその login |
 | `waiting` | CI の完了を待つので、check run を実行中のまま残した。`workflow` は待っている workflow |
 | `stale` | 判定の間に PR が変わったので、approve・dismiss・コメントをしなかった。`reason` は `head`・`base`・`closed` |
 | `retry` | 一時的な失敗なので SQS の再試行に回した。`receiveCount` はその配信の受信回数 |

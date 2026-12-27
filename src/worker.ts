@@ -8,6 +8,7 @@ import {
   latestCheck,
   mergedFromDelivery,
   movedSince,
+  ownerFromDelivery,
   resumableCheck,
   type Skip,
   skipReason,
@@ -60,6 +61,7 @@ export interface Attempt {
 
 export interface WorkerDeps {
   appId: number;
+  allowedOwners: readonly string[] | null;
   model: string;
   effort: string;
   version: string;
@@ -270,6 +272,11 @@ export async function processRecords(records: SqsRecord[], deps: WorkerDeps, dea
       continue;
     }
     try {
+      const owner = ownerFromDelivery(record.body);
+      if (deps.allowedOwners && owner !== null && !deps.allowedOwners.includes(owner.toLowerCase())) {
+        deps.log({ event: "ignored", messageId: record.messageId, owner, reason: "owner-not-allowed" });
+        continue;
+      }
       const merged = mergedFromDelivery(record.body);
       if (merged) deps.log({ event: "merged", ...merged });
       const job = jobFromDelivery(record.body);

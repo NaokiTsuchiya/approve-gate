@@ -42,6 +42,7 @@ interface FakeOptions {
   approvals?: number[];
   failDismiss?: boolean;
   gateSwitch?: WorkerDeps["gateSwitch"];
+  allowedOwners?: string[];
 }
 
 function fail(message: string): never {
@@ -128,6 +129,7 @@ function setup(options: FakeOptions = {}) {
   let clock = 1000;
   const deps: WorkerDeps = {
     appId: 42,
+    allowedOwners: options.allowedOwners ?? null,
     model: "claude-test",
     effort: "medium",
     version: "v1",
@@ -390,6 +392,45 @@ test("processRecords reports only records that failed before a check run existed
   ];
   assert.deepEqual(await processRecords(records, failing), ["bad"]);
   assert.deepEqual(await processRecords(records, deps), []);
+});
+
+test("deliveries from owners outside the allowlist are ignored without calling GitHub", async () => {
+  const delivery = (owner: string, extra: Record<string, unknown> = {}) => ({
+    messageId: owner,
+    body: JSON.stringify({
+      installation: { id: 7 },
+      repository: { name: "r", owner: { login: owner } },
+      action: "opened",
+      pull_request: { number: 1, head: { sha: "head" } },
+      ...extra,
+    }),
+  });
+  const merged = { action: "closed", pull_request: { number: 1, merged: true, merge_commit_sha: "c", body: null } };
+
+  const { deps, events, logs } = setup({ allowedOwners: ["o", "mine"] });
+  const records = [delivery("stranger"), delivery("Stranger", merged), delivery("O"), delivery("Mine", merged)];
+  assert.deepEqual(await processRecords(records, deps), []);
+  assert.deepEqual(events, ["start", "finish", "approve head"]);
+  assert.deepEqual(
+    logs.map((entry) => [entry.event, entry.messageId ?? entry.repository, entry.owner, entry.reason]),
+    [
+      ["ignored", "stranger", "stranger", "owner-not-allowed"],
+      ["ignored", "Stranger", "Stranger", "owner-not-allowed"],
+      ["verdict", "O/r", undefined, undefined],
+      ["merged", "Mine/r", undefined, undefined],
+    ],
+  );
+
+  const open = setup();
+  assert.deepEqual(await processRecords([delivery("stranger")], open.deps), []);
+  assert.deepEqual(open.events, ["start", "finish", "approve head"]);
+
+  const unowned = setup({ allowedOwners: ["o"] });
+  assert.deepEqual(
+    await processRecords([{ messageId: "m", body: JSON.stringify({ action: "labeled" }) }], unowned.deps),
+    [],
+  );
+  assert.deepEqual(unowned.logs, []);
 });
 
 test("observe mode records the verdict on a neutral check run without approving or commenting", async () => {

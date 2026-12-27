@@ -273,6 +273,7 @@ export function record(seed: number): Promise<Trace> {
 
     const deps: Omit<WorkerDeps, "github"> = {
       appId: fake.appId,
+      allowedOwners: null,
       model: "model",
       effort: "medium",
       version: "v",

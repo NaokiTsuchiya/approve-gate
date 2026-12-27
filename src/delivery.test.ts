@@ -10,6 +10,7 @@ import {
   latestCheck,
   mergedFromDelivery,
   movedSince,
+  ownerFromDelivery,
   resumableCheck,
   skipReason,
   withWorkflows,
@@ -406,4 +407,13 @@ test("the end of a workflow matters only to a waiting check or a verdict that us
   const unrelated = { id: 1, status: "completed", external_id: `judged:12:${lookalike}.x:f` };
   assert.equal(skipReason(ended, base, unrelated), "ci-unused");
   assert.equal(skipReason({ ...ended, headSha: "old" }, pr, null), "superseded");
+});
+
+test("the owner of the repository is read from any delivery that has one", () => {
+  const merged = { ...common, action: "closed", pull_request: { number: 8, merged: true } };
+  assert.equal(ownerFromDelivery(JSON.stringify(merged)), "o");
+  assert.equal(ownerFromDelivery(JSON.stringify({ Data: JSON.stringify(merged), Metadata: {} })), "o");
+  assert.equal(ownerFromDelivery(JSON.stringify({ action: "labeled" })), null);
+  assert.equal(ownerFromDelivery(JSON.stringify({ repository: { name: "infra", owner: {} } })), null);
+  assert.equal(ownerFromDelivery("[]"), null);
 });

@@ -184,6 +184,7 @@ EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm 
 | `GITHUB_APP_PRIVATE_KEY_PARAMETER` | App の秘密鍵を持つ SSM パラメーター名 |
 | `ANTHROPIC_API_KEY_PARAMETER` | Anthropic の API キーを持つ SSM パラメーター名 |
 | `REVIEW_EFFORT` | `low` / `medium` / `high`（既定 `medium`） |
+| `ALLOWED_OWNERS` | 判定するリポジトリの owner（ユーザーか Organization の login）をカンマ区切りで書く。大文字小文字は区別しない。省略すると、App を入れたすべてのリポジトリを判定する |
 | `RULES_DIR` | 標準ルールの置き場（既定は作業ディレクトリの `rules`） |
 | `GITHUB_API_URL` | GitHub API の URL（既定 `https://api.github.com`。e2e で偽物に向ける） |
 | `ANTHROPIC_BASE_URL` | Anthropic API の URL（SDK が読む。e2e で偽物に向ける） |
@@ -211,11 +212,13 @@ API の利用額の上限は Anthropic 側（前払いのクレジットと Cons
 
 push されても判定の入力が変わっていなければ、Claude を呼ばずに前のコミットの判定を引き継ぐ（Update branch や、差分が同じ rebase）。入力は、差分（ファイルごとの `patch`・行数・blob の sha）、タイトル、本文、作者、ラベルとその履歴、適用するルールと設定の警告、CI の結果、`mode`、モデル・effort・gate のバージョンで、これらの指紋（SHA-256 の先頭 32 桁）を check run の `external_id` に入れておく。push では push 後と push 前のコミットに、開き直しでは同じコミットに、同じ PR・同じ base・同じ指紋で `success` か `action_required` の check run があれば、その結論と本文を使う。CI の完了では同じコミットの判定だけを探すので、CI を待った判定は push 前のコミットから引き継がない。observe の記録（`neutral`）、エラー、kill switch の結果は引き継がない。check run の Re-run とラベルの付け外しは、いつも判定し直す。引き継いだときは annotation を付けず、check run の本文とログ（`inheritedFrom`）に、どのコミットの判定かを書く。
 
+`ALLOWED_OWNERS` を書くと、一覧にない owner のリポジトリからの配信は、GitHub にも Claude にも問い合わせずに捨てて、ログに `ignored` を残す。App をほかのアカウントに入れられると、そのリポジトリの PR も同じ API キーで判定することになるので、App の設定で入れられる先を自分のアカウントだけにしたうえで、`ALLOWED_OWNERS` も書くことを勧める。
+
 配信が届かずに check run が付かないときは、`approve-gate` で始まるラベルを付けて外すと判定し直す。
 
 App の権限: Checks (write)、Pull requests (write、PR へのコメント・approve・dismiss、open な PR の一覧、PR のラベルの履歴)、Contents (read)、Actions (read、`ci-result` のルールで run と job を読む)。購読するイベント: Pull request、Check run、Workflow run（`ci-result` のルールを使うとき。配信のメッセージグループは `workflow_run.pull_requests` の PR に合わせる）。Pull request のうち、判定するのは `opened`・`synchronize`・`reopened`・`ready_for_review`・`converted_to_draft`・`approve-gate` で始まるラベルの `labeled` / `unlabeled`・base ブランチを付け替えた `edited`（タイトルや本文だけの `edited` では判定しない）。マージされた `closed` はログに残すだけ。
 
-ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`waiting`・`skipped`・`error`・`retry`・`stale`・`dismissed`・`merged` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
+ログは 1 行 1 件の JSON で、`event` で種類を分ける（`verdict`・`waiting`・`skipped`・`ignored`・`error`・`retry`・`stale`・`dismissed`・`merged` など）。集計の仕方は [docs/architecture.md](docs/architecture.md#ログと指標)。
 
 ### kill switch（AppConfig の feature flag）
 

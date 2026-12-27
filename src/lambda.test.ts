@@ -168,6 +168,25 @@ test("an invalid environment fails at start-up", () => {
   assert.throws(() => createHandler({ ...env, GITHUB_API_URL: "not a url" }, ssm), /GITHUB_API_URL/);
 });
 
+test("only the owners on the allowlist are judged, whatever the case of their names", () =>
+  withFakes(async ({ github }) => {
+    addPullRequest(github);
+    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
+    const run = async (owners: string) => {
+      const logs: Record<string, unknown>[] = [];
+      const handler = createHandler({ ...env, ALLOWED_OWNERS: owners }, ssm, (entry) => logs.push(entry));
+      assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), { batchItemFailures: [] });
+      return logs.map((l) => l.event);
+    };
+    assert.deepEqual(await run("someone, else"), ["ignored"]);
+    assert.deepEqual(github.issuedTokens, []);
+    assert.deepEqual(await run(" someone , O "), ["verdict"]);
+
+    for (const owners of ["", "o,,p", "o, "]) {
+      assert.throws(() => createHandler({ ...env, ALLOWED_OWNERS: owners }, ssm), /ALLOWED_OWNERS,\d owner を/);
+    }
+  }));
+
 test("logs go to stdout as JSON by default", (t) => {
   const lines: string[] = [];
   t.mock.method(console, "log", (line: string) => lines.push(line));
