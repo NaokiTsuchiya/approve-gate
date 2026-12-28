@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { createSign, createVerify, generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { GetParameterCommand } from "@aws-sdk/client-ssm";
-import { APPCONFIG_AGENT_URL, GHES_API_URL, withFakes } from "../fakes/msw.ts";
-import { createHandler, type ParameterStore } from "./lambda.ts";
+import { KMSClient } from "@aws-sdk/client-kms";
+import { STSClient } from "@aws-sdk/client-sts";
+import { ANTHROPIC_PROXY_URL, APPCONFIG_AGENT_URL, GHES_API_URL, withFakes } from "../fakes/msw.ts";
+import { type AwsClients, awsClients, createHandler } from "./lambda.ts";
 
-const { privateKey } = generateKeyPairSync("rsa", {
+const pair = generateKeyPairSync("rsa", {
   modulusLength: 2048,
   privateKeyEncoding: { type: "pkcs8", format: "pem" },
   publicKeyEncoding: { type: "spki", format: "pem" },
@@ -23,23 +24,40 @@ const appConfigEnv = {
 
 const env = {
   GITHUB_APP_ID: "42",
-  GITHUB_APP_PRIVATE_KEY_PARAMETER: "/gate/key",
-  ANTHROPIC_API_KEY_PARAMETER: "/gate/anthropic",
+  GITHUB_APP_KMS_KEY_ID: "alias/gate",
+  ANTHROPIC_FEDERATION_RULE_ID: "fdrl_1",
+  ANTHROPIC_ORGANIZATION_ID: "org-1",
 };
 
-function store(values: Record<string, string | undefined>, failures = 0) {
-  const asked: string[] = [];
-  let failing = failures;
-  const ssm: ParameterStore = {
-    async send(command: GetParameterCommand) {
-      const name = String(command.input.Name);
-      asked.push(name);
-      assert.equal(command.input.WithDecryption, true);
-      if (failing-- > 0) throw new Error("ssm down");
-      return { Parameter: { Value: values[name] } };
+function keyless() {
+  const signedWith: unknown[] = [];
+  const issued: unknown[] = [];
+  const aws: AwsClients = {
+    kms: {
+      async send(command) {
+        signedWith.push(command.input.KeyId);
+        const signature = createSign("RSA-SHA256")
+          .update(command.input.Message as Uint8Array)
+          .sign(pair.privateKey);
+        return { Signature: new Uint8Array(signature) };
+      },
+    },
+    sts: {
+      async send(command) {
+        issued.push(command.input.Audience);
+        return { WebIdentityToken: "aws.identity.token" };
+      },
     },
   };
-  return { ssm, asked };
+  const verified = (authorization: string | null) => {
+    const [header, claims, signature] = String(authorization)
+      .replace(/^bearer /i, "")
+      .split(".");
+    return createVerify("RSA-SHA256")
+      .update(`${header}.${claims}`)
+      .verify(pair.publicKey, String(signature), "base64url");
+  };
+  return { aws, signedWith, issued, verified };
 }
 
 const context = { getRemainingTimeInMillis: () => 300_000 };
@@ -74,38 +92,11 @@ function addPullRequest(github: import("../fakes/github.ts").FakeGitHub, headSha
   );
 }
 
-test("the handler wires SSM secrets, the GitHub App token and Claude into the worker", () =>
-  withFakes(async ({ github, anthropic }) => {
-    addPullRequest(github);
-    const { ssm, asked } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
-    const logs: Record<string, unknown>[] = [];
-    const handler = createHandler({ ...env, REVIEW_EFFORT: "high" }, ssm, (entry) => logs.push(entry));
-
-    assert.deepEqual(await handler({ Records: [delivery("m1"), delivery("m2")] }, context), { batchItemFailures: [] });
-
-    assert.deepEqual(asked, ["/gate/key", "/gate/anthropic"]);
-    assert.deepEqual(
-      github.issuedTokens.map((t) => t.installationId),
-      [7, 7],
-    );
-    assert.equal(github.checkRuns[0]?.conclusion, "success");
-    assert.equal(anthropic.requests[0]?.output_config?.effort, "high");
-    assert.match(
-      github.checkRuns[0]?.output?.summary ?? "",
-      /effort `high`）\n- approve-gate のバージョン: `unknown`$/,
-    );
-    assert.deepEqual(
-      logs.map((l) => l.verdict ?? l.reason),
-      ["approve", "already-reviewed"],
-    );
-  }));
-
 test("a push with the same diff carries the verdict over from the commit it replaced", () =>
   withFakes(async ({ github, anthropic }) => {
     addPullRequest(github);
-    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const logs: Record<string, unknown>[] = [];
-    const handler = createHandler(env, ssm, (entry) => logs.push(entry));
+    const handler = createHandler(env, keyless().aws, (entry) => logs.push(entry));
     await handler({ Records: [delivery("m1")] }, context);
 
     addPullRequest(github, "head2");
@@ -136,26 +127,13 @@ test("a push with the same diff carries the verdict over from the commit it repl
     assert.equal(github.reviews("o", "r", 3).at(-1)?.commit_id, "head2");
   }));
 
-test("a failed SSM read fails the record and is retried on the next delivery", () =>
-  withFakes(async ({ github }) => {
-    addPullRequest(github);
-    const { ssm, asked } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" }, 1);
-    const handler = createHandler(env, ssm, () => {});
-    assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), {
-      batchItemFailures: [{ itemIdentifier: "m1" }],
-    });
-    assert.deepEqual(await handler({ Records: [delivery("m2")] }, context), { batchItemFailures: [] });
-    assert.deepEqual(asked, ["/gate/key", "/gate/key", "/gate/anthropic"]);
-  }));
-
 const redeliver = { task: "redeliver" } as const;
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60 * 1000).toISOString();
 
 test("the scheduled task redelivers the webhook deliveries of the last three hours that never succeeded", () =>
   withFakes(async ({ github, anthropic }) => {
-    const { ssm, asked } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const logs: Record<string, unknown>[] = [];
-    const handler = createHandler(env, ssm, (entry) => logs.push(entry));
+    const handler = createHandler(env, keyless().aws, (entry) => logs.push(entry));
     github.addHookDelivery({ guid: "too-old", status: "Failed", delivered_at: minutesAgo(181) });
     const lost = github.addHookDelivery({ guid: "lost", status: "Failed", delivered_at: minutesAgo(179) });
     github.addHookDelivery({ guid: "fine", delivered_at: minutesAgo(5) });
@@ -166,54 +144,171 @@ test("the scheduled task redelivers the webhook deliveries of the last three hou
       github.hookDeliveries.filter((delivery) => delivery.redelivery).map((delivery) => delivery.guid),
       ["lost"],
     );
-    assert.deepEqual(asked, ["/gate/key"]);
     assert.equal(anthropic.requests.length, 0);
     assert.deepEqual(await handler(redeliver, context), { seen: 4, redelivered: [], failed: [] });
   }));
 
 test("the scheduled task uses the configured GitHub API URL", () =>
   withFakes(async ({ github, ghesPaths }) => {
-    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
-    const handler = createHandler({ ...env, GITHUB_API_URL: GHES_API_URL }, ssm, () => {});
+    const handler = createHandler({ ...env, GITHUB_API_URL: GHES_API_URL }, keyless().aws, () => {});
     const lost = github.addHookDelivery({ guid: "lost", status: "Failed" });
     assert.deepEqual((await handler(redeliver, context)).redelivered, [lost.id]);
     assert.deepEqual(ghesPaths, ["/app/hook/deliveries", `/app/hook/deliveries/${lost.id}/attempts`]);
   }));
 
 test("an event that is neither SQS records nor a known task is an error", async () => {
-  const { ssm } = store({});
-  const handler = createHandler(env, ssm, () => {}) as (event: unknown, context: unknown) => Promise<unknown>;
+  const handler = createHandler(env, keyless().aws, () => {}) as (event: unknown, context: unknown) => Promise<unknown>;
   await assert.rejects(handler({ task: "rebuild", detail: {} }, context), /unknown event: task, detail/);
   await assert.rejects(handler({}, context), /unknown event: $/);
 });
 
-test("an empty SSM parameter is an error, not an empty secret", () =>
-  withFakes(async ({ github }) => {
+test("the handler wires the KMS-signed App JWT, the installation token and the federated Claude token into the worker", () =>
+  withFakes(async ({ github, anthropic }) => {
     addPullRequest(github);
-    const { ssm } = store({ "/gate/key": "" });
+    const { aws, signedWith, issued, verified } = keyless();
     const logs: Record<string, unknown>[] = [];
-    const handler = createHandler(env, ssm, (entry) => logs.push(entry));
-    assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), {
-      batchItemFailures: [{ itemIdentifier: "m1" }],
+    const handler = createHandler(
+      { ...env, REVIEW_EFFORT: "high", ANTHROPIC_SERVICE_ACCOUNT_ID: "svac_1", ANTHROPIC_WORKSPACE_ID: "wrkspc_1" },
+      aws,
+      (entry) => logs.push(entry),
+    );
+
+    assert.deepEqual(await handler({ Records: [delivery("m1"), delivery("m2")] }, context), { batchItemFailures: [] });
+    addPullRequest(github, "head2");
+    const relabelled = {
+      messageId: "m3",
+      body: JSON.stringify({
+        action: "labeled",
+        label: { name: "approve-gate/recheck" },
+        installation: { id: 7 },
+        repository: { name: "r", owner: { login: "o" } },
+        pull_request: { number: 3, head: { sha: "head2" } },
+      }),
+    };
+    assert.deepEqual(await handler({ Records: [relabelled] }, context), { batchItemFailures: [] });
+
+    assert.deepEqual(signedWith, ["alias/gate"]);
+    assert.deepEqual(
+      github.issuedTokens.map((t) => t.installationId),
+      [7],
+    );
+    const minted = github.requests.filter((request) => request.path === "/app/installations/7/access_tokens");
+    assert.deepEqual(
+      minted.map((request) => verified(request.authorization)),
+      [true],
+    );
+    assert.deepEqual(
+      github.checkRuns.map((run) => run.conclusion),
+      ["success", "success"],
+    );
+    assert.equal(anthropic.requests[0]?.output_config?.effort, "high");
+    assert.match(
+      github.checkRuns[0]?.output?.summary ?? "",
+      /effort `high`）\n- approve-gate のバージョン: `unknown`$/,
+    );
+    assert.deepEqual(
+      logs.map((l) => l.verdict ?? l.reason),
+      ["approve", "already-reviewed", "approve"],
+    );
+    assert.deepEqual(issued, [["https://api.anthropic.com"]]);
+    assert.deepEqual(anthropic.exchanges[0]?.body, {
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion: "aws.identity.token",
+      federation_rule_id: "fdrl_1",
+      organization_id: "org-1",
+      service_account_id: "svac_1",
+      workspace_id: "wrkspc_1",
     });
-    assert.match(String(logs[0]?.error), /SSM parameter \/gate\/key is empty/);
+    assert.deepEqual(anthropic.authorizations, ["Bearer sk-ant-oat01-fake-1", "Bearer sk-ant-oat01-fake-1"]);
   }));
 
+test("the scheduled task signs its App JWT with KMS too", () =>
+  withFakes(async ({ github }) => {
+    const { aws, signedWith, verified } = keyless();
+    const handler = createHandler(env, aws, () => {});
+    const lost = github.addHookDelivery({ guid: "lost", status: "Failed" });
+    assert.deepEqual((await handler(redeliver, context)).redelivered, [lost.id]);
+    assert.deepEqual(signedWith, ["alias/gate"]);
+    assert.deepEqual(
+      github.requests.map((request) => verified(request.authorization)),
+      [true, true],
+    );
+  }));
+
+test("a refused token exchange hands the PR to a human with the reason", () =>
+  withFakes(async ({ github, anthropic }) => {
+    addPullRequest(github);
+    anthropic.exchangeStatus = 401;
+    const handler = createHandler(env, keyless().aws, () => {});
+    assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), { batchItemFailures: [] });
+    assert.equal(github.checkRuns[0]?.conclusion, "action_required");
+    assert.match(github.checkRuns[0]?.output?.summary ?? "", /Token exchange failed with status 401/);
+    assert.equal(anthropic.requests.length, 0);
+  }));
+
+test("a failed KMS signature fails the record, and a failed STS call hands the PR to a human", () =>
+  withFakes(async ({ github, anthropic }) => {
+    addPullRequest(github);
+    const { aws } = keyless();
+    const refused = { send: () => Promise.reject(new Error("AccessDeniedException")) };
+
+    const unsigned = createHandler(env, { ...aws, kms: refused }, () => {});
+    assert.deepEqual(await unsigned({ Records: [delivery("m1")] }, context), {
+      batchItemFailures: [{ itemIdentifier: "m1" }],
+    });
+    assert.equal(github.checkRuns.length, 0);
+
+    const unidentified = createHandler(env, { ...aws, sts: refused }, () => {});
+    assert.deepEqual(await unidentified({ Records: [delivery("m2")] }, context), { batchItemFailures: [] });
+    assert.equal(github.checkRuns[0]?.conclusion, "action_required");
+    assert.match(github.checkRuns[0]?.output?.summary ?? "", /AccessDeniedException/);
+    assert.equal(anthropic.exchanges.length, 0);
+  }));
+
+test("the deployed function talks to STS and KMS with the SDK clients", () => {
+  const aws = awsClients();
+  assert.ok(aws.sts instanceof STSClient);
+  assert.ok(aws.kms instanceof KMSClient);
+});
+
+test("the token exchange and the reviews go to the configured Anthropic API URL", () =>
+  withFakes(async ({ github, anthropic, anthropicProxyPaths }) => {
+    addPullRequest(github);
+    const handler = createHandler({ ...env, ANTHROPIC_BASE_URL: ANTHROPIC_PROXY_URL }, keyless().aws, () => {});
+    assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), { batchItemFailures: [] });
+    assert.deepEqual(anthropicProxyPaths, ["/v1/oauth/token", "/v1/messages"]);
+    assert.equal(anthropic.requests.length, 1);
+    assert.equal(github.checkRuns[0]?.conclusion, "success");
+  }));
+
+test("the KMS key and the federation rule are required", () => {
+  for (const name of ["GITHUB_APP_KMS_KEY_ID", "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID"]) {
+    assert.throws(() => createHandler({ ...env, [name]: undefined }, keyless().aws), new RegExp(name));
+    assert.throws(() => createHandler({ ...env, [name]: "" }, keyless().aws), new RegExp(name));
+  }
+  assert.throws(
+    () => createHandler({ ...env, ANTHROPIC_SERVICE_ACCOUNT_ID: "" }, keyless().aws),
+    /ANTHROPIC_SERVICE_ACCOUNT_ID/,
+  );
+  assert.throws(() => createHandler({ ...env, ANTHROPIC_WORKSPACE_ID: "" }, keyless().aws), /ANTHROPIC_WORKSPACE_ID/);
+  for (const url of ["nope", "http://anthropic.test", "shttps://anthropic.test", "https2://anthropic.test"]) {
+    assert.throws(() => createHandler({ ...env, ANTHROPIC_BASE_URL: url }, keyless().aws), /ANTHROPIC_BASE_URL/);
+  }
+});
+
 test("an invalid environment fails at start-up", () => {
-  const { ssm } = store({});
-  assert.throws(() => createHandler({}, ssm), /GITHUB_APP_ID/);
-  assert.throws(() => createHandler({ ...env, GITHUB_APP_ID: "abc" }, ssm), /GITHUB_APP_ID/);
-  assert.throws(() => createHandler({ ...env, REVIEW_EFFORT: "max" }, ssm), /REVIEW_EFFORT/);
-  assert.throws(() => createHandler({ ...env, GITHUB_API_URL: "not a url" }, ssm), /GITHUB_API_URL/);
+  assert.throws(() => createHandler({}, keyless().aws), /GITHUB_APP_ID/);
+  assert.throws(() => createHandler({ ...env, GITHUB_APP_ID: "abc" }, keyless().aws), /GITHUB_APP_ID/);
+  assert.throws(() => createHandler({ ...env, REVIEW_EFFORT: "max" }, keyless().aws), /REVIEW_EFFORT/);
+  assert.throws(() => createHandler({ ...env, GITHUB_API_URL: "not a url" }, keyless().aws), /GITHUB_API_URL/);
 });
 
 test("only the owners on the allowlist are judged, whatever the case of their names", () =>
   withFakes(async ({ github }) => {
     addPullRequest(github);
-    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const run = async (owners: string) => {
       const logs: Record<string, unknown>[] = [];
-      const handler = createHandler({ ...env, ALLOWED_OWNERS: owners }, ssm, (entry) => logs.push(entry));
+      const handler = createHandler({ ...env, ALLOWED_OWNERS: owners }, keyless().aws, (entry) => logs.push(entry));
       assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), { batchItemFailures: [] });
       return logs.map((l) => l.event);
     };
@@ -222,15 +317,17 @@ test("only the owners on the allowlist are judged, whatever the case of their na
     assert.deepEqual(await run(" someone , O "), ["verdict"]);
 
     for (const owners of ["", "o,,p", "o, "]) {
-      assert.throws(() => createHandler({ ...env, ALLOWED_OWNERS: owners }, ssm), /ALLOWED_OWNERS,\d owner を/);
+      assert.throws(
+        () => createHandler({ ...env, ALLOWED_OWNERS: owners }, keyless().aws),
+        /ALLOWED_OWNERS,\d owner を/,
+      );
     }
   }));
 
 test("logs go to stdout as JSON by default", (t) => {
   const lines: string[] = [];
   t.mock.method(console, "log", (line: string) => lines.push(line));
-  const { ssm } = store({});
-  return createHandler(env, ssm)({ Records: [{ messageId: "m", body: "{" }] }, context).then((result) => {
+  return createHandler(env, keyless().aws)({ Records: [{ messageId: "m", body: "{" }] }, context).then((result) => {
     assert.deepEqual(result, { batchItemFailures: [{ itemIdentifier: "m" }] });
     assert.equal((JSON.parse(String(lines[0])) as { messageId: string }).messageId, "m");
   });
@@ -247,9 +344,8 @@ test("the GitHub API URL, the rules directory and the default effort come from t
       "---\nid: only\nseverity: human\nlocked: true\n---\n唯一のルール\n",
     );
     addPullRequest(github);
-    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     writeFileSync(join(root, "version"), "v2026.12.10.5\n");
-    const handler = createHandler({ ...env, GITHUB_API_URL: GHES_API_URL, RULES_DIR: dir }, ssm, () => {});
+    const handler = createHandler({ ...env, GITHUB_API_URL: GHES_API_URL, RULES_DIR: dir }, keyless().aws, () => {});
     assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), { batchItemFailures: [] });
     assert.match(
       github.checkRuns[0]?.output?.summary ?? "",
@@ -264,50 +360,35 @@ test("the GitHub API URL, the rules directory and the default effort come from t
   }));
 
 test("standard rules that are missing, empty or without a locked rule fail at start-up", (t) => {
-  const { ssm } = store({});
   const dir = mkdtempSync(join(tmpdir(), "rules-"));
   t.after(() => rmSync(dir, { recursive: true }));
   const invalid = { message: `invalid rules: ${join(dir, "standard")} is missing or has no locked rule` };
-  assert.throws(() => createHandler({ ...env, RULES_DIR: dir }, ssm), invalid);
+  assert.throws(() => createHandler({ ...env, RULES_DIR: dir }, keyless().aws), invalid);
   mkdirSync(join(dir, "standard"));
-  assert.throws(() => createHandler({ ...env, RULES_DIR: dir }, ssm), invalid);
+  assert.throws(() => createHandler({ ...env, RULES_DIR: dir }, keyless().aws), invalid);
   writeFileSync(join(dir, "standard", "soft.md"), "---\nid: soft\nseverity: human\n---\n外せるルール\n");
-  assert.throws(() => createHandler({ ...env, RULES_DIR: dir }, ssm), invalid);
+  assert.throws(() => createHandler({ ...env, RULES_DIR: dir }, keyless().aws), invalid);
   writeFileSync(
     join(dir, "standard", "hard.md"),
     "---\nid: hard\nseverity: human\nlocked: true\n---\n外せないルール\n",
   );
-  assert.doesNotThrow(() => createHandler({ ...env, RULES_DIR: dir }, ssm));
+  assert.doesNotThrow(() => createHandler({ ...env, RULES_DIR: dir }, keyless().aws));
 });
 
-test("a missing SSM parameter is an error", () =>
-  withFakes(async ({ github }) => {
-    addPullRequest(github);
-    const logs: Record<string, unknown>[] = [];
-    const ssm: ParameterStore = { send: async () => ({}) };
-    const handler = createHandler(env, ssm, (entry) => logs.push(entry));
-    assert.deepEqual(await handler({ Records: [delivery("m1")] }, context), {
-      batchItemFailures: [{ itemIdentifier: "m1" }],
-    });
-    assert.match(String(logs[0]?.error), /SSM parameter \/gate\/key is empty/);
-  }));
-
 test("every effort level is accepted, and environment errors are listed together", () => {
-  const { ssm } = store({});
-  for (const effort of ["low", "medium", "high"]) createHandler({ ...env, REVIEW_EFFORT: effort }, ssm);
+  for (const effort of ["low", "medium", "high"]) createHandler({ ...env, REVIEW_EFFORT: effort }, keyless().aws);
   assert.throws(
-    () => createHandler({ ...env, GITHUB_APP_ID: "0", REVIEW_EFFORT: "max" }, ssm),
+    () => createHandler({ ...env, GITHUB_APP_ID: "0", REVIEW_EFFORT: "max" }, keyless().aws),
     (error: Error) => /^invalid environment: GITHUB_APP_ID .+; REVIEW_EFFORT .+$/.test(error.message),
   );
-  assert.throws(() => createHandler({ ...env, RULES_DIR: "" }, ssm), /RULES_DIR/);
+  assert.throws(() => createHandler({ ...env, RULES_DIR: "" }, keyless().aws), /RULES_DIR/);
 });
 
 test("the kill switch is read from AppConfig on every job when configured", () =>
   withFakes(async ({ github, anthropic, appConfig }) => {
     addPullRequest(github);
-    const { ssm, asked } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const logs: Record<string, unknown>[] = [];
-    const handler = createHandler({ ...env, ...appConfigEnv }, ssm, (entry) => logs.push(entry));
+    const handler = createHandler({ ...env, ...appConfigEnv }, keyless().aws, (entry) => logs.push(entry));
     appConfig.set("approve-gate", "prod", "flags", { stop_gate: { enabled: true } });
     await handler({ Records: [delivery("m1")] }, context);
     assert.equal(github.checkRuns[0]?.conclusion, "action_required");
@@ -321,15 +402,13 @@ test("the kill switch is read from AppConfig on every job when configured", () =
       ["off", "on"],
     );
     assert.equal(appConfig.requests.length, 3);
-    assert.ok(!asked.some((name) => name.includes("switch")));
   }));
 
 test("an unreadable flag configuration hands the PR to a human", () =>
   withFakes(async ({ github, anthropic }) => {
     addPullRequest(github);
-    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const logs: Record<string, unknown>[] = [];
-    await createHandler({ ...env, ...appConfigEnv }, ssm, (entry) => logs.push(entry))(
+    await createHandler({ ...env, ...appConfigEnv }, keyless().aws, (entry) => logs.push(entry))(
       { Records: [delivery("m1")] },
       context,
     );
@@ -341,19 +420,18 @@ test("an unreadable flag configuration hands the PR to a human", () =>
 test("without AppConfig the gate is on, and the AppConfig names go together", () =>
   withFakes(async ({ github, appConfig }) => {
     addPullRequest(github);
-    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const logs: Record<string, unknown>[] = [];
-    await createHandler(env, ssm, (entry) => logs.push(entry))({ Records: [delivery("m1")] }, context);
+    await createHandler(env, keyless().aws, (entry) => logs.push(entry))({ Records: [delivery("m1")] }, context);
     assert.equal(logs[0]?.switch, "on");
     assert.deepEqual(appConfig.requests, []);
     for (const missing of ["APPCONFIG_APPLICATION", "APPCONFIG_ENVIRONMENT", "APPCONFIG_PROFILE"]) {
       const partial: Record<string, string> = { ...env, ...appConfigEnv };
       delete partial[missing];
-      assert.throws(() => createHandler(partial, ssm), /3 つともそろえるか、どれも書かない/, missing);
+      assert.throws(() => createHandler(partial, keyless().aws), /3 つともそろえるか、どれも書かない/, missing);
     }
-    assert.throws(() => createHandler({ ...env, APPCONFIG_APPLICATION: "" }, ssm), /APPCONFIG_APPLICATION/);
+    assert.throws(() => createHandler({ ...env, APPCONFIG_APPLICATION: "" }, keyless().aws), /APPCONFIG_APPLICATION/);
     assert.throws(
-      () => createHandler({ ...env, ...appConfigEnv, APPCONFIG_AGENT_URL: "nope" }, ssm),
+      () => createHandler({ ...env, ...appConfigEnv, APPCONFIG_AGENT_URL: "nope" }, keyless().aws),
       /APPCONFIG_AGENT_URL/,
     );
   }));
@@ -362,10 +440,9 @@ test("the agent URL defaults to the extension's local port", () =>
   withFakes(async ({ github, appConfig }) => {
     addPullRequest(github);
     appConfig.set("a", "e", "p", { observe_all: { enabled: true } });
-    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const logs: Record<string, unknown>[] = [];
     const local = { ...env, APPCONFIG_APPLICATION: "a", APPCONFIG_ENVIRONMENT: "e", APPCONFIG_PROFILE: "p" };
-    await createHandler(local, ssm, (entry) => logs.push(entry))({ Records: [delivery("m1")] }, context);
+    await createHandler(local, keyless().aws, (entry) => logs.push(entry))({ Records: [delivery("m1")] }, context);
     assert.equal(appConfig.local, true);
     assert.equal(logs.find((l) => l.event === "verdict")?.switch, "observe");
   }));
@@ -373,8 +450,7 @@ test("the agent URL defaults to the extension's local port", () =>
 test("the review is stopped when the invocation has no time left beyond what closing the check run needs", () =>
   withFakes(async ({ github, anthropic }) => {
     addPullRequest(github);
-    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
-    const handler = createHandler(env, ssm, () => {});
+    const handler = createHandler(env, keyless().aws, () => {});
     anthropic.enqueue({ kind: "stall", ms: 300 });
     const nearlyOver = { getRemainingTimeInMillis: () => 30_000 };
     assert.deepEqual(await handler({ Records: [delivery("m1")] }, nearlyOver), { batchItemFailures: [] });
@@ -385,9 +461,8 @@ test("the review is stopped when the invocation has no time left beyond what clo
 test("a transient GitHub failure is retried by SQS and the next delivery closes the same check run", () =>
   withFakes(async ({ github }) => {
     addPullRequest(github);
-    const { ssm } = store({ "/gate/key": privateKey, "/gate/anthropic": "sk-test" });
     const logs: Record<string, unknown>[] = [];
-    const handler = createHandler(env, ssm, (entry) => logs.push(entry));
+    const handler = createHandler(env, keyless().aws, (entry) => logs.push(entry));
     const received = (count: number) => ({
       Records: [{ ...delivery("m1"), attributes: { ApproximateReceiveCount: String(count) } }],
     });

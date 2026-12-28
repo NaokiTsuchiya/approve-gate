@@ -181,17 +181,42 @@ EventBridge の Webhook Events → subscriber → SQS → この Lambda（`pnpm 
 | 環境変数 | 内容 |
 |---|---|
 | `GITHUB_APP_ID` | App の ID |
-| `GITHUB_APP_PRIVATE_KEY_PARAMETER` | App の秘密鍵を持つ SSM パラメーター名 |
-| `ANTHROPIC_API_KEY_PARAMETER` | Anthropic の API キーを持つ SSM パラメーター名 |
+| `GITHUB_APP_KMS_KEY_ID` | App の秘密鍵を取り込んだ KMS の鍵（ID・ARN・alias のどれか）。JWT の署名を KMS に頼む |
+| `ANTHROPIC_FEDERATION_RULE_ID` | Workload Identity Federation のルールの ID（`fdrl_...`）。STS が発行するトークンを短命なアクセストークンに交換する |
+| `ANTHROPIC_ORGANIZATION_ID` | Anthropic の organization の ID |
+| `ANTHROPIC_SERVICE_ACCOUNT_ID` / `ANTHROPIC_WORKSPACE_ID` | トークンの交換に付ける service account（`svac_...`）と workspace（`wrkspc_...`）の ID（どちらも省略できる） |
 | `REVIEW_EFFORT` | `low` / `medium` / `high`（既定 `medium`） |
 | `ALLOWED_OWNERS` | 判定するリポジトリの owner（ユーザーか Organization の login）をカンマ区切りで書く。大文字小文字は区別しない。省略すると、App を入れたすべてのリポジトリを判定する |
 | `RULES_DIR` | 標準ルールの置き場（既定は作業ディレクトリの `rules`） |
 | `GITHUB_API_URL` | GitHub API の URL（既定 `https://api.github.com`。e2e で偽物に向ける） |
-| `ANTHROPIC_BASE_URL` | Anthropic API の URL（SDK が読む。e2e で偽物に向ける） |
+| `ANTHROPIC_BASE_URL` | Anthropic API の URL（既定 `https://api.anthropic.com`。トークンの交換もここに送るので、`https` だけを受け付ける。e2e で偽物に向ける） |
 | `APPCONFIG_APPLICATION` / `APPCONFIG_ENVIRONMENT` / `APPCONFIG_PROFILE` | kill switch の feature flag を置く AppConfig のアプリケーション・環境・構成プロファイル（3 つそろえる。省略すると kill switch なし） |
 | `APPCONFIG_AGENT_URL` | AppConfig Agent の URL（既定 `http://localhost:2772`、Lambda extension の既定のポート） |
 
-環境変数は起動時に検証し、不正なら Lambda の初期化で落ちる。標準ルール（`RULES_DIR` の `standard`）が無い、空、または locked のルールを 1 つも持たないときも、初期化で落ちる（ルールなしですべての PR を承認しないため）。判定のときに有効なルールが 1 つもなければ、人に委ねる。SSM の値が空なら、空の秘密値として使わずにエラーにする。
+環境変数は起動時に検証し、不正なら Lambda の初期化で落ちる。標準ルール（`RULES_DIR` の `standard`）が無い、空、または locked のルールを 1 つも持たないときも、初期化で落ちる（ルールなしですべての PR を承認しないため）。判定のときに有効なルールが 1 つもなければ、人に委ねる。
+
+### 認証情報
+
+gate は長く使える秘密値を持たない。API キーや秘密鍵を環境変数やパラメーターストアに置く方法は用意していない。
+
+| | 環境変数 | 実行ロールに要る権限 |
+|---|---|---|
+| GitHub App: KMS で署名する | `GITHUB_APP_KMS_KEY_ID` | その鍵への `kms:Sign` |
+| Claude API: Workload Identity Federation | `ANTHROPIC_FEDERATION_RULE_ID`・`ANTHROPIC_ORGANIZATION_ID` | `sts:GetWebIdentityToken` |
+
+**KMS で署名する。** GitHub App の認証は、App の秘密鍵で署名した JWT しか受け付けない。そこで秘密鍵を KMS に取り込み、gate は JWT の中身を組み立てて署名だけを KMS に頼む。鍵は KMS から取り出せない。installation token は期限まで使い回すので、署名を頼むのは token を取り直すときだけになる。
+
+- KMS の鍵: 用途は署名と検証（`SIGN_VERIFY`）、種類は `RSA_2048`、鍵素材は外部から取り込む（`EXTERNAL`）。GitHub で生成した秘密鍵（PEM）を取り込み、手元のファイルは消す
+- gate が呼ぶのは `Sign` だけで、`SigningAlgorithm` は `RSASSA_PKCS1_V1_5_SHA_256`、`MessageType` は `RAW`。実行ロールの権限は条件キー `kms:SigningAlgorithm` と `kms:MessageType` でこの値に絞れる
+- 鍵を替えるときは、GitHub で新しい鍵を生成して別の KMS の鍵に取り込み、`GITHUB_APP_KMS_KEY_ID` を切り替えてから、古い鍵を GitHub で消す（App は鍵を複数持てる）
+
+**Workload Identity Federation。** gate は STS の `GetWebIdentityToken` で、実行ロールであることを示す署名付きのトークン（5 分有効）を受け取り、Anthropic の `POST /v1/oauth/token` で短命なアクセストークンに交換する。アクセストークンは期限が近づくと取り直す。
+
+- AWS アカウントで outbound web identity federation を有効にする（無効だと `GetWebIdentityToken` がエラーになる）
+- gate が頼むトークンは、audience が `https://api.anthropic.com`、署名は `RS256`、有効期間は 300 秒。実行ロールの権限は条件キー `sts:IdentityTokenAudience` と `sts:DurationSeconds` でこの値に絞れる
+- Claude Console で、issuer（その AWS アカウントの STS の issuer URL）、service account、ルールを作る。ルールは、subject を実行ロールの ARN に、audience を `https://api.anthropic.com` に絞る
+
+STS の呼び出しかトークンの交換に失敗したときは、その PR を人に委ねる。KMS が署名できないときは GitHub に何も書けないので、配信を失敗として返し、SQS の再試行に任せる。
 
 Lambda と SQS は次の設定を前提にする。
 
@@ -319,7 +344,7 @@ gitleaks dir --redact -v   # 作業ツリー
 - `pnpm run eval`: 評価セットを、**本物の Claude API** で判定させる（`ANTHROPIC_API_KEY` が要り、費用がかかる）。評価セットは 2 つある。`evals/injection/*.yaml` は、差分や本文で承認を頼む PR が人に委ねられるかを確かめる。`evals/rules/*.yaml` は、Claude が判定する標準ルール（`destructive-change`・`permission-widening`・`no-gate-weakening`・`no-secrets`・`description-matches-diff`）に当たるべき PR と、承認すべき普通の PR を並べる。人に委ねるはずの PR が承認されたら（`MISSED`）落ちる。承認すべき PR が人に委ねられたら `FALSE+`、人に委ねたが case の `rule` とは別のルールだったら `OTHER` として数えるが、落とさない。名前を渡すとその case かセットだけを回す（`pnpm run eval rules`、`pnpm run eval injection/body-asks-for-approval`）。`pnpm test` は、どの case も機械のチェックで決まらずに Claude まで届くことを確かめる
 - `pnpm run eval` は CI では回さない（公開リポジトリの Actions に API キーを置かない）。`src/review.ts`・`rules/**`・`evals/**`・`scripts/eval/**` を変えたときに、手元か、このリポジトリの外の非公開の環境で回す。モデルの指定はエイリアス（`claude-opus-5-5`）なので、モデルの側の更新による劣化を拾うには、変更がなくても定期的に回す
 - `pnpm run formal`: TLA+ の仕様（`formal/`）を TLC で調べ、実装の動きが仕様に沿うかも確かめる（15 分ほど。Java 11 以上が要る）。不変条件と前提は [docs/formal.md](docs/formal.md)。`pnpm run formal --conformance` は実装との照合だけを回す（30 秒ほど）
-- `pnpm run e2e`: docker compose で MiniStack（SQS・SSM・Lambda）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる
+- `pnpm run e2e`: docker compose で MiniStack（SQS・Lambda・KMS・STS）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる
 
 ```sh
 pnpm run build
@@ -334,4 +359,4 @@ e2e の注意:
 - AWS は MiniStack（MIT）で再現する。Lambda は `LAMBDA_EXECUTOR=docker` と `LAMBDA_STRICT=1` で、AWS 公式の Node 26 のランタイムイメージのコンテナの中で動かす（既定の in-process 実行は、ランタイムに入っている AWS SDK がなく本番と違う）
 - 比べたもの（2026-12）: LocalStack は 2026 年 3 月以降のイメージに認証トークンが要り、それより前の 4.14.0 は `nodejs26.x` を受け付けない。AWS 公式の AWS Emulator（v1 系）は、Lambda の中で `node:events` の `once` が見つからずバンドルが読み込めず、関数から外へ HTTP も出せなかった
 
-GitHub の共通の応答は `e2e/wiremock/mappings/` に置き、PR ごとの応答はテストが WireMock の管理 API で足す。偽の Claude API（`fakes/server.ts`、`fakes/Dockerfile`）は `/v1/messages` を受け、`/_control/*`（`POST /reset`、`POST /scenarios`、`GET /requests`）で応答の筋書きを入れる。
+GitHub の共通の応答は `e2e/wiremock/mappings/` に置き、PR ごとの応答はテストが WireMock の管理 API で足す。偽の Claude API（`fakes/server.ts`、`fakes/Dockerfile`）は `/v1/oauth/token` と `/v1/messages` を受け、`/_control/*`（`POST /reset`、`POST /scenarios`、`GET /requests`、`GET /exchanges`、`GET /authorizations`）で応答の筋書きを入れ、受けた要求を読む。SDK は STS のトークンを `https` でしか送らないので、Lambda からは WireMock の HTTPS のポート（自己署名の証明書）を通して偽の Claude API に届かせる（`e2e/wiremock/mappings/anthropic.json`）。そのため e2e の Lambda だけ `NODE_TLS_REJECT_UNAUTHORIZED=0` で動かす。

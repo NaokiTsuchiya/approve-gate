@@ -1,4 +1,3 @@
-import { SSMClient } from "@aws-sdk/client-ssm";
-import { createHandler } from "./lambda.ts";
+import { awsClients, createHandler } from "./lambda.ts";
 
-export const handler = createHandler(process.env, new SSMClient({}));
+export const handler = createHandler(process.env, awsClients());

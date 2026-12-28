@@ -59,6 +59,9 @@ function withRules(review: FakeReview, params: Anthropic.MessageCreateParams): F
 
 export class FakeAnthropic {
   readonly requests: Anthropic.MessageCreateParams[] = [];
+  readonly authorizations: (string | null)[] = [];
+  readonly exchanges: { body: Record<string, unknown>; beta: string | null }[] = [];
+  exchangeStatus = 200;
   private readonly queue: Scenario[] = [];
 
   enqueue(...scenarios: Scenario[]): void {
@@ -67,6 +70,19 @@ export class FakeAnthropic {
 
   async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname === "/v1/oauth/token") {
+      this.exchanges.push({
+        body: (await request.json()) as Record<string, unknown>,
+        beta: request.headers.get("anthropic-beta"),
+      });
+      if (this.exchangeStatus !== 200)
+        return Response.json({ error: "invalid_grant", assertion: "echoed" }, { status: this.exchangeStatus });
+      return Response.json({
+        access_token: `sk-ant-oat01-fake-${this.exchanges.length}`,
+        token_type: "Bearer",
+        expires_in: 600,
+      });
+    }
     if (request.method !== "POST" || url.pathname !== "/v1/messages") {
       return Response.json(
         { type: "error", error: { type: "not_found_error", message: "not found" } },
@@ -75,6 +91,7 @@ export class FakeAnthropic {
     }
     const params = (await request.json()) as Anthropic.MessageCreateParams;
     this.requests.push(params);
+    this.authorizations.push(request.headers.get("authorization"));
     const scenario = this.queue.shift() ?? { kind: "review", review: cleanReview };
     switch (scenario.kind) {
       case "review":
