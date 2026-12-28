@@ -174,7 +174,7 @@ async function deliver(number: number, payload: { action: string; headSha: strin
   await sqs.send(
     new SendMessageCommand({
       QueueUrl: queueUrl,
-      MessageGroupId: `${REPO_ID}-${number}`,
+      MessageGroupId: String(REPO_ID),
       MessageDeduplicationId: randomUUID(),
       MessageBody: JSON.stringify({
         Data: {
