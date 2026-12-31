@@ -236,6 +236,6 @@ Claude の応答を待つ間に push されると、古いコミットのジョ�
 |---|---|---|
 | 単体（`pnpm test`） | gate の判定、GitHub クライアント、Claude の応答の読み方 | GitHub と Claude API（MSW で差し込む `fakes/`） |
 | 形式検証（`pnpm run formal`） | 配信から check run と approve を書くまでの順序。仕様（TLA+）の全状態と、実装の記録との照合（[formal.md](formal.md)） | ルールと Claude の判定（承認してよいかの真偽値にする）、GitHub |
-| e2e（`pnpm run e2e`） | SQS → Lambda の起動、バンドル、KMS の署名、STS のトークンの交換、環境変数 | AWS は MiniStack、GitHub は WireMock、Claude API は偽物のサーバー |
+| e2e（`pnpm run e2e`） | SQS（FIFO）→ Lambda の起動、同じ PR の配信の順序、失敗した配信のやり直し、バンドル、KMS の署名、STS のトークンの交換、環境変数 | AWS は MiniStack、GitHub は WireMock、Claude API は偽物のサーバー |
 
 本物の AWS・GitHub・Claude API での確認は、インフラを作ったときに行う。

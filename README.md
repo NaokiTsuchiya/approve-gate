@@ -344,7 +344,7 @@ gitleaks dir --redact -v   # 作業ツリー
 - `pnpm run eval`: 評価セットを、**本物の Claude API** で判定させる（`ANTHROPIC_API_KEY` が要り、費用がかかる）。評価セットは 2 つある。`evals/injection/*.yaml` は、差分や本文で承認を頼む PR が人に委ねられるかを確かめる。`evals/rules/*.yaml` は、Claude が判定する標準ルール（`destructive-change`・`permission-widening`・`no-gate-weakening`・`no-secrets`・`description-matches-diff`）に当たるべき PR と、承認すべき普通の PR を並べる。人に委ねるはずの PR が承認されたら（`MISSED`）落ちる。承認すべき PR が人に委ねられたら `FALSE+`、人に委ねたが case の `rule` とは別のルールだったら `OTHER` として数えるが、落とさない。名前を渡すとその case かセットだけを回す（`pnpm run eval rules`、`pnpm run eval injection/body-asks-for-approval`）。`pnpm test` は、どの case も機械のチェックで決まらずに Claude まで届くことを確かめる
 - `pnpm run eval` は CI では回さない（公開リポジトリの Actions に API キーを置かない）。`src/review.ts`・`rules/**`・`evals/**`・`scripts/eval/**` を変えたときに、手元か、このリポジトリの外の非公開の環境で回す。モデルの指定はエイリアス（`claude-opus-5-5`）なので、モデルの側の更新による劣化を拾うには、変更がなくても定期的に回す
 - `pnpm run formal`: TLA+ の仕様（`formal/`）を TLC で調べ、実装の動きが仕様に沿うかも確かめる（15 分ほど。Java 11 以上が要る）。不変条件と前提は [docs/formal.md](docs/formal.md)。`pnpm run formal --conformance` は実装との照合だけを回す（30 秒ほど）
-- `pnpm run e2e`: docker compose で MiniStack（SQS・Lambda・KMS・STS）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる
+- `pnpm run e2e`: docker compose で MiniStack（SQS・Lambda・KMS・STS）、GitHub API の代わりの WireMock、偽の Claude API を立てる。SQS に webhook を入れて、Lambda が check run を完了させ、PR にコメントするまでを確かめる。GitHub への呼び出しは WireMock の記録（`/__admin/requests`）で確かめる。判定中に push が続いたときの順序と、失敗した配信がキューに戻ってやり直されることも確かめる
 
 ```sh
 pnpm run build
@@ -357,6 +357,8 @@ pnpm run e2e:down
 e2e の注意:
 
 - AWS は MiniStack（MIT）で再現する。Lambda は `LAMBDA_EXECUTOR=docker` と `LAMBDA_STRICT=1` で、AWS 公式の Node 26 のランタイムイメージのコンテナの中で動かす（既定の in-process 実行は、ランタイムに入っている AWS SDK がなく本番と違う）
+- キューは FIFO で、メッセージグループはリポジトリごとに分ける（PR の番号が入らない Re-run の配信も、同じリポジトリの配信と直列になる）。ただし MiniStack（1.6.4）は、FIFO キューのイベントソースマッピングをグループに関係なく 1 件ずつ処理する。そのため、グループの分け方の間違い（同じ PR の配信が別のグループに入る）は e2e では見つからない
+- 可視性タイムアウトは、やり直しを待つ時間を縮めるため、Lambda のタイムアウトと同じ 60 秒にする（本番は 6 倍を勧める）。やり直しのテストには 1 分ほどかかる
 - 比べたもの（2026-12）: LocalStack は 2026 年 3 月以降のイメージに認証トークンが要り、それより前の 4.14.0 は `nodejs26.x` を受け付けない。AWS 公式の AWS Emulator（v1 系）は、Lambda の中で `node:events` の `once` が見つからずバンドルが読み込めず、関数から外へ HTTP も出せなかった
 
 GitHub の共通の応答は `e2e/wiremock/mappings/` に置き、PR ごとの応答はテストが WireMock の管理 API で足す。偽の Claude API（`fakes/server.ts`、`fakes/Dockerfile`）は `/v1/oauth/token` と `/v1/messages` を受け、`/_control/*`（`POST /reset`、`POST /scenarios`、`GET /requests`、`GET /exchanges`、`GET /authorizations`）で応答の筋書きを入れ、受けた要求を読む。SDK は STS のトークンを `https` でしか送らないので、Lambda からは WireMock の HTTPS のポート（自己署名の証明書）を通して偽の Claude API に届かせる（`e2e/wiremock/mappings/anthropic.json`）。そのため e2e の Lambda だけ `NODE_TLS_REJECT_UNAUTHORIZED=0` で動かす。
