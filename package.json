@@ -37,7 +37,7 @@
     "@aws-sdk/client-sqs": "3.1197.0",
     "@biomejs/biome": "2.6.12",
     "@octokit/openapi-types": "30.0.0",
-    "@stryker-mutator/core": "10.2.0",
+    "@stryker-mutator/core": "10.3.0",
     "@types/node": "26.6.12",
     "esbuild": "0.28.2",
     "fast-check": "5.0.1",
